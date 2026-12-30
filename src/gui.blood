@@ -17,6 +17,10 @@ pub struct GuiState {
     pub label: str,
 }
 
+fn gui_rgb(hex: u32) -> ui.Color {
+    ui.Color.from_rgb(hex, 1.0)
+}
+
 fn gui_to_rgba(pixels: Vec<u32>) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity<u8>(pixels.len() * 4u64)
     for p in pixels {
@@ -28,32 +32,84 @@ fn gui_to_rgba(pixels: Vec<u32>) -> Vec<u8> {
     out
 }
 
+fn gui_viewport(map: Vec<u32>, mw: u64, mh: u64, ox: i64, oy: i64) -> (Vec<u32>, u64, u64) {
+    let vw: u64 = 800u64
+    let vh: u64 = 550u64
+    let out: Vec<u32> = Vec.filled<u32>(vw * vh, 0xFF0A0A0A)
+    let y: i64 = 0
+    while y < mh.to_i64() {
+        let x: i64 = 0
+        while x < mw.to_i64() {
+            let dx = x + ox
+            let dy = y + oy
+            if dx >= 0 && dy >= 0 && dx < vw.to_i64() && dy < vh.to_i64() {
+                out[dy.to_u64() * vw + dx.to_u64()] = map[y.to_u64() * mw + x.to_u64()]
+            }
+            x += 1
+        }
+        y += 1
+    }
+    let gx: u64 = 0
+    while gx < vw {
+        let relx = gx.to_i64() - ox
+        if relx % 16i64 == 0 {
+            let gy: u64 = 0
+            while gy < vh {
+                let idx = gy * vw + gx
+                let in_map = gx.to_i64() >= ox && gx.to_i64() < ox + mw.to_i64()
+                    && gy.to_i64() >= oy && gy.to_i64() < oy + mh.to_i64()
+                if in_map {
+                    let strength = if relx % 512i64 == 0 { 0.30f32 } else { 0.55f32 }
+                    out[idx] = blend(out[idx], 0xFF000000, strength)
+                } else {
+                    out[idx] = 0xFF121212
+                }
+                gy += 1
+            }
+        }
+        gx += 1
+    }
+    let gy: u64 = 0
+    while gy < vh {
+        let rely = gy.to_i64() - oy
+        if rely % 16i64 == 0 {
+            let gx: u64 = 0
+            while gx < vw {
+                let idx = gy * vw + gx
+                let in_map = gx.to_i64() >= ox && gx.to_i64() < ox + mw.to_i64()
+                    && gy.to_i64() >= oy && gy.to_i64() < oy + mh.to_i64()
+                if in_map {
+                    let strength = if rely % 512i64 == 0 { 0.30f32 } else { 0.55f32 }
+                    out[idx] = blend(out[idx], 0xFF000000, strength)
+                } else {
+                    out[idx] = 0xFF121212
+                }
+                gx += 1
+            }
+        }
+        gy += 1
+    }
+    (out, vw, vh)
+}
+
 pub fn gui_draw(s: GuiState, mut v: ui.View<GuiMsg>) {
     let sel = if s.selection.inverted { s.lang.get("selection.inverted") } else { "${s.selection.count()}" }
-    let status = "Block: 0, 0   Chunk: 0, 0   Region: 0, 0   Selected: ${sel}   Zoom: 1x"
-    let wf = s.img_w.to_f32()
-    let hf = s.img_h.to_f32()
-    let fit = std.num.min(800.0f32 / wf, 560.0f32 / hf)
-    let dw = wf * fit
-    let dh = hf * fit
-    v.col("root", ui.Box { gap: 8.0, pad: ui.Insets.all(10.0), w: .Fixed(840.0), h: .Fixed(700.0) }, |mut v| {
-        v.row("menubar", ui.Box { gap: 16.0 }, |mut v| {
-            v.text("menu.file", "File", ui.StyleId.none())
-            v.text("menu.view", "View", ui.StyleId.none())
-            v.text("menu.selection", "Selection", ui.StyleId.none())
-            v.text("menu.tools", "Tools", ui.StyleId.none())
-            v.text("menu.about", "About", ui.StyleId.none())
+    let menu_style = v.style(ui.Style { color: .Some(gui_rgb(0x9A9A98)) })
+    let status_style = v.style(ui.Style { color: .Some(gui_rgb(0x8A8A88)) })
+    let bar_style = v.style(ui.Style { bg: .Some(gui_rgb(0x1A1A1A)) })
+    v.col("root", ui.Box { gap: 0.0, w: .Fixed(800.0), h: .Fixed(600.0) }, |mut v| {
+        v.row("menubar", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 16.0, pad: ui.Insets.xy(8.0, 0.0), style: bar_style }, |mut v| {
+            v.text("menu.file", "File", menu_style)
+            v.text("menu.view", "View", menu_style)
+            v.text("menu.selection", "Selection", menu_style)
+            v.text("menu.tools", "Tools", menu_style)
+            v.text("menu.about", "About", menu_style)
         })
-        v.row("tools", ui.Box { gap: 8.0 }, |mut v| {
-            v.button("all", "Select all", .SelectAll)
-            v.button("invert", "Invert", .Invert)
-            v.button("clear", "Clear", .Clear)
-            v.button("quit", "Quit", .Quit)
+        v.image("map", ui.Size { w: 800.0, h: 550.0 }, s.image)
+        v.row("statusbar", ui.Box { w: .Fill, h: .Fixed(24.0), justify: .SpaceBetween, pad: ui.Insets.xy(8.0, 0.0), style: bar_style }, |mut v| {
+            v.text("status", "Block: -, -   Chunk: -, -   Region: -, -   Selected: ${sel}   Total: 0   Queue: 0   Overlay: -   Structures: -", status_style)
+            v.text("height", "319   height 319", status_style)
         })
-        v.row("maprow", ui.Box { w: .Fill, justify: .Center }, |mut v| {
-            v.image("map", ui.Size { w: dw, h: dh }, s.image)
-        })
-        v.text("status", status, ui.StyleId.none())
     })
 }
 
@@ -71,22 +127,23 @@ pub fn run_gui(world_path: str, dimension: str, lang_code: str) -> u8 needs { ui
     let lang = Language.load(lang_code)
     let w = try { open_world(world_path, dimension)? } catch { _ => return 1 }
     let img = try { world_image(w.clone())? } catch { _ => return 1 }
-    let rgba = gui_to_rgba(img.0.clone())
-    let sh = ui.Window.open(840.0, 700.0, "bloodmca", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    let view = gui_viewport(img.0.clone(), img.1, img.2, 288i64, 38i64)
+    let rgba = gui_to_rgba(view.0.clone())
+    let sh = ui.Window.open(800.0, 600.0, "bloodmca", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
     defer sh.close()
-    let image = sh.upload_image(rgba, img.1, img.2)
+    let image = sh.upload_image(rgba, view.1, view.2)
     if image.is_none() { return 3 }
     defer sh.release_image(image)
     let app = GuiState {
         image: image,
-        img_w: img.1,
-        img_h: img.2,
+        img_w: view.1,
+        img_h: view.2,
         selection: Selection.new(),
         lang: lang,
         label: w.root.clone(),
     }
-    let scene = ui.Scene.open<GuiMsg>(64u64, 840.0, 700.0)
+    let scene = ui.Scene.open<GuiMsg>(64u64, 800.0, 600.0)
     defer scene.close()
     let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let alive = true
