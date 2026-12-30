@@ -44,7 +44,7 @@ fn gui_recenter(g: GuiState) -> Point2i {
 pub fn gui_draw(s: GuiState, mut v: ui.View<GuiMsg>) {
     let sel = if s.grid.selection.inverted { s.lang.get("selection.inverted") } else { "${s.grid.selection.count()}" }
     let status = "${s.lang.get("tui.cursor")} ${s.grid.cursor.x},${s.grid.cursor.z}   ${s.lang.get("tui.selected")} ${sel}   ${s.lang.get("tui.step")} ${s.zoom}"
-    v.col("root", ui.Box { gap: 8.0, pad: ui.Insets.all(10.0) }, |mut v| {
+    v.col("root", ui.Box { gap: 8.0, pad: ui.Insets.all(10.0), w: .Fixed(840.0), h: .Fixed(700.0) }, |mut v| {
         v.text("title", "bloodmca  ${s.world.root}", ui.StyleId.none())
         v.row("tools", ui.Box { gap: 8.0 }, |mut v| {
             v.button("select", "Select chunk", .Select)
@@ -55,38 +55,31 @@ pub fn gui_draw(s: GuiState, mut v: ui.View<GuiMsg>) {
             v.button("zoomout", "-", .ZoomOut)
             v.button("quit", "Quit", .Quit)
         })
-        v.canvas("map", ui.Size { w: 800.0, h: 600.0 }, |mut c, _t| {
+        v.col("mapwrap", ui.Box { gap: 0.0, w: .Fixed(800.0), h: .Fixed(560.0) }, |mut v| {
             let cell = s.zoom.to_f32()
             let cols = (800.0f32 / cell).to_i32()
-            let rows = (600.0f32 / cell).to_i32()
+            let rows = (560.0f32 / cell).to_i32()
             let ox = s.grid.cursor.x - cols / 2
             let oz = s.grid.cursor.z - rows / 2
             let z: i32 = 0
             while z < rows {
-                let x: i32 = 0
-                while x < cols {
-                    let cx = ox + x
-                    let cz = oz + z
-                    let key = Point2i.new(cx, cz).as_long()
-                    let color = s.grid.colors.lookup(key) ?? BACKGROUND
-                    let selected = s.grid.selection.is_chunk_selected(Point2i.new(cx, cz))
-                    let has_structure = match s.grid.structures.lookup(key) {
-                        .Some(names) => names.len() > 0,
-                        .None => false,
+                v.row("row${z}", ui.Box { gap: 0.0 }, |mut v| {
+                    let x: i32 = 0
+                    while x < cols {
+                        let cx = ox + x
+                        let cz = oz + z
+                        let key = Point2i.new(cx, cz).as_long()
+                        let color = s.grid.colors.lookup(key) ?? BACKGROUND
+                        let selected = s.grid.selection.is_chunk_selected(Point2i.new(cx, cz))
+                        let cell_color = if selected { 0xF28C28u32 } else { color & 0xFFFFFF }
+                        v.rect("c${x}_${z}", ui.Box {
+                            w: .Fixed(cell),
+                            h: .Fixed(cell),
+                            style: v.style(ui.Style { bg: .Some(gui_rgb(cell_color)) }),
+                        })
+                        x += 1
                     }
-                    let px = x.to_f32() * cell
-                    let py = z.to_f32() * cell
-                    let base = gui_rgb(color & 0xFFFFFF)
-                    gui_quad(mut c, px, py, cell, cell, base)
-                    if selected {
-                        gui_quad(mut c, px + 1.0, py + 1.0, cell - 2.0, cell - 2.0, gui_rgb(0xF28C28))
-                    }
-                    if has_structure {
-                        let r = cell * 0.22
-                        gui_quad(mut c, px + cell * 0.5 - r, py + cell * 0.5 - r, r * 2.0, r * 2.0, gui_rgb(0xFFFFFF))
-                    }
-                    x += 1
-                }
+                })
                 z += 1
             }
         })
