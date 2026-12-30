@@ -1,0 +1,437 @@
+namespace bloodmca
+
+pub const HEADER_SIZE: u64 = 8192
+
+@derive(Copy, Eq)
+pub enum Compression {
+    None,
+    Gzip,
+    Zlib,
+    Uncompressed,
+    Lz4,
+    NoneExt,
+    GzipExt,
+    ZlibExt,
+    UncompressedExt,
+    Lz4Ext,
+}
+
+pub fn Compression.from_byte(b: u8) -> Compression {
+    match b {
+        0 => .None,
+        1 => .Gzip,
+        2 => .Zlib,
+        3 => .Uncompressed,
+        4 => .Lz4,
+        0x80 => .NoneExt,
+        0x81 => .GzipExt,
+        0x82 => .ZlibExt,
+        0x83 => .UncompressedExt,
+        0x84 => .Lz4Ext,
+        _ => .None,
+    }
+}
+
+pub fn Compression.to_byte(c: Compression) -> u8 {
+    match c {
+        Compression.None => 0,
+        Compression.Gzip => 1,
+        Compression.Zlib => 2,
+        Compression.Uncompressed => 3,
+        Compression.Lz4 => 4,
+        Compression.NoneExt => 0x80,
+        Compression.GzipExt => 0x81,
+        Compression.ZlibExt => 0x82,
+        Compression.UncompressedExt => 0x83,
+        Compression.Lz4Ext => 0x84,
+    }
+}
+
+pub fn Compression.is_external(c: Compression) -> bool {
+    (c.to_byte() & 0x80) != 0
+}
+
+pub fn Compression.base(c: Compression) -> Compression {
+    match c {
+        Compression.None | Compression.NoneExt => .None,
+        Compression.Gzip | Compression.GzipExt => .Gzip,
+        Compression.Zlib | Compression.ZlibExt => .Zlib,
+        Compression.Uncompressed | Compression.UncompressedExt => .Uncompressed,
+        Compression.Lz4 | Compression.Lz4Ext => .Lz4,
+    }
+}
+
+pub struct Chunk {
+    pub location: Point2i,
+    pub timestamp: u32,
+    pub compression: Compression,
+    pub data: Vec<u8>,
+    pub compressed: Vec<u8>,
+    pub dirty: bool,
+}
+
+pub struct Region {
+    pub location: Point2i,
+    pub timestamps: Vec<u32>,
+    pub chunks: Vec<Option<Chunk>>,
+    pub errors: u64,
+}
+
+pub fn Region.empty(location: Point2i) -> Region {
+    let ts: Vec<u32> = Vec.with_capacity<u32>(1024)
+    let chunks: Vec<Option<Chunk>> = Vec.with_capacity<Option<Chunk>>(1024)
+    let i: u64 = 0
+    while i < 1024 {
+        ts.push(0u32)
+        chunks.push(Option.None)
+        i += 1
+    }
+    Region { location: location, timestamps: ts, chunks: chunks, errors: 0u64 }
+}
+
+// ---------------------------------------------------------------------------
+// LZ4 block framing (Minecraft uses lz4-java's LZ4BlockOutputStream)
+
+priv fn lz4_block_decode(input: [u8], original: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(original)
+    let at: u64 = 0
+    while at < input.len() {
+        let token = input[at]
+        at += 1
+        let lit_len = (token >> 4).to_u64()
+        if lit_len == 15 {
+            while at < input.len() {
+                let v = input[at]
+                at += 1
+                lit_len += v.to_u64()
+                if v != 255 { break }
+            }
+        }
+        let i: u64 = 0
+        while i < lit_len && at < input.len() {
+            out.push(input[at])
+            at += 1
+            i += 1
+        }
+        if at >= input.len() { break }
+        if at + 2 > input.len() { break }
+        let offset = (input[at].to_u64()) | (input[at + 1].to_u64() << 8)
+        at += 2
+        if offset == 0 || offset > out.len() { break }
+        let match_len = (token & 15).to_u64() + 4
+        if (token & 15) == 15 {
+            while at < input.len() {
+                let v = input[at]
+                at += 1
+                match_len += v.to_u64()
+                if v != 255 { break }
+            }
+        }
+        let k: u64 = 0
+        while k < match_len {
+            let src = out.len() - offset
+            let b = out[src]
+            out.push(b)
+            k += 1
+        }
+    }
+    out
+}
+
+fn lz4_decompress(data: Vec<u8>) -> Vec<u8> fails { Error } {
+    if data.len() < 8 {
+        fail bloodmca.Error.Bad { text: "truncated lz4 data" }
+    }
+    let is_modern = data[0] == 76 && data[1] == 90 && data[2] == 52 && data[3] == 66
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    if is_modern {
+        while at + 21 <= data.len() {
+            if !(data[at] == 76 && data[at + 1] == 90 && data[at + 2] == 52 && data[at + 3] == 66) { break }
+            let token = data[at + 8]
+            let compressed_len = load_u32_le(data, at + 9).to_u64()
+            let original_len = load_u32_le(data, at + 13).to_u64()
+            if compressed_len == 0 && original_len == 0 { break }
+            let start = at + 21
+            if start + compressed_len > data.len() {
+                fail bloodmca.Error.Bad { text: "truncated lz4 block" }
+            }
+            let payload = data[start..(start + compressed_len)]
+            if (token & 0xF0) == 0x10 {
+                for b in payload { out.push(b) }
+            } else if (token & 0xF0) == 0x20 {
+                let decoded = lz4_block_decode(payload, original_len.to_u32().to_i32().to_u64())
+                for b in decoded { out.push(b) }
+            } else {
+                fail bloodmca.Error.Bad { text: "invalid lz4 block method" }
+            }
+            at = start + compressed_len
+        }
+    } else {
+        while at + 8 <= data.len() {
+            let size = load_u32_be(data, at)
+            if size == 0 { break }
+            let original = load_u32_be(data, at + 4).to_u64()
+            let len = (size & 0x7FFF_FFFF).to_u64()
+            let start = at + 8
+            if start + len > data.len() {
+                fail bloodmca.Error.Bad { text: "truncated legacy lz4 block" }
+            }
+            let payload = data[start..(start + len)]
+            if (size & 0x8000_0000) != 0 {
+                for b in payload { out.push(b) }
+            } else {
+                let decoded = lz4_block_decode(payload, original.to_u32().to_i32().to_u64())
+                for b in decoded { out.push(b) }
+            }
+            at = start + len
+        }
+    }
+    out
+}
+
+fn load_u32_be(data: [u8], at: u64) -> u32 {
+    (data[at].to_u32() << 24) | (data[at + 1].to_u32() << 16) | (data[at + 2].to_u32() << 8) | data[at + 3].to_u32()
+}
+
+fn load_u32_le(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() | (data[at + 1].to_u32() << 8) | (data[at + 2].to_u32() << 16) | (data[at + 3].to_u32() << 24)
+}
+
+fn store_u16_be(mut out: Vec<u8>, v: u16) {
+    out.push((v >> 8).to_u8())
+    out.push(v.to_u8())
+}
+
+fn store_u32_be(mut out: Vec<u8>, v: u32) {
+    out.push((v >> 24).to_u8())
+    out.push((v >> 16).to_u8())
+    out.push((v >> 8).to_u8())
+    out.push(v.to_u8())
+}
+
+pub fn decompress(c: Compression, data: [u8]) -> Vec<u8> fails { Error } {
+    match c.base() {
+        Compression.None => {
+            let out: Vec<u8> = Vec.with_capacity<u8>(data.len())
+            for b in data { out.push(b) }
+            out
+        }
+        Compression.Uncompressed => {
+            let out: Vec<u8> = Vec.with_capacity<u8>(data.len())
+            for b in data { out.push(b) }
+            out
+        }
+        Compression.Gzip => {
+            let out: Vec<u8> = try {
+                std.compress.gzip.decompress(data, 512u64 * 1024u64 * 1024u64)?
+            } catch {
+                _ => fail bloodmca.Error.Bad { text: "invalid gzip chunk" },
+            }
+            out
+        }
+        Compression.Zlib => {
+            let out: Vec<u8> = try {
+                std.compress.deflate.inflate_zlib(data, std.compress.deflate.Options { max_out: 512u64 * 1024u64 * 1024u64 })?
+            } catch {
+                _ => fail bloodmca.Error.Bad { text: "invalid zlib chunk" },
+            }
+            out
+        }
+        Compression.Lz4 => lz4_decompress(data.to_vec())?,
+        _ => fail bloodmca.Error.Bad { text: "unsupported compression" },
+    }
+}
+
+pub fn compress(c: Compression, data: [u8]) -> Vec<u8> fails { Error } {
+    match c.base() {
+        Compression.None | Compression.Uncompressed => {
+            let out: Vec<u8> = Vec.with_capacity<u8>(data.len())
+            for b in data { out.push(b) }
+            out
+        }
+        Compression.Gzip => std.compress.gzip.compress(data),
+        Compression.Zlib => std.compress.deflate.deflate_zlib_level(data, 6u8),
+        Compression.Lz4 => {
+            fail bloodmca.Error.Bad { text: "lz4 compression is not supported for saving" }
+        }
+        _ => fail bloodmca.Error.Bad { text: "unsupported compression" },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Region IO
+
+pub fn Region.from_bytes(location: Point2i, data: Vec<u8>) -> Region fails { Error } {
+    if data.len() < HEADER_SIZE {
+        fail bloodmca.Error.Bad { text: "region file is shorter than its header" }
+    }
+    let reg = Region.empty(location)
+    reg.location = location
+    let i: u64 = 0
+    while i < 1024 {
+        let loc = load_u32_be(data, i * 4)
+        let ts = load_u32_be(data, 4096 + i * 4)
+        reg.timestamps[i] = ts
+        let sector = (loc >> 8).to_u64()
+        let count = (loc & 0xFF).to_u64()
+        if sector != 0 && count != 0 {
+            let start = sector * 4096
+            if start + 5 > data.len() {
+                reg.errors += 1
+            } else {
+                let length = load_u32_be(data, start).to_u64()
+                let ctype = Compression.from_byte(data[start + 4])
+                if length < 1 || start + 4 + length > data.len() {
+                    reg.errors += 1
+                } else {
+                    let raw_end = start + 4 + length
+                    let raw: Vec<u8> = Vec.with_capacity<u8>(length - 1)
+                    let p: u64 = start + 5
+                    while p < raw_end {
+                        raw.push(data[p])
+                        p += 1
+                    }
+                    let nbt: Vec<u8> = try {
+                        decompress(ctype, raw)?
+                    } catch {
+                        _ => {
+                            reg.errors += 1
+                            Vec.new<u8>()
+                        }
+                    }
+                    let chunk = Chunk {
+                        location: Point2i.from_chunk_index(i.to_i32()),
+                        timestamp: ts,
+                        compression: ctype,
+                        data: nbt,
+                        compressed: raw.clone(),
+                        dirty: false,
+                    }
+                    reg.chunks[i] = Option.Some(chunk)
+                }
+            }
+        }
+        i += 1
+    }
+    reg
+}
+
+pub fn Region.chunk(r: Region, index: u64) -> Option<Chunk> {
+    r.chunks[index].clone()
+}
+
+pub fn Region.chunk_at(r: Region, chunk: Point2i) -> Option<Chunk> {
+    r.chunk(chunk.as_chunk_index())
+}
+
+pub fn Region.delete_chunk(mut r: Region, chunk: Point2i) {
+    r.chunks[chunk.as_chunk_index()] = Option.None
+}
+
+pub fn Region.count(r: Region) -> u64 {
+    let n: u64 = 0
+    for c in r.chunks {
+        if c is .Some(_) { n += 1 }
+    }
+    n
+}
+
+pub fn Region.to_bytes(r: Region) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = Vec.with_capacity<u8>(HEADER_SIZE)
+    let i: u64 = 0
+    while i < HEADER_SIZE {
+        out.push(0u8)
+        i += 1
+    }
+    let sector: u64 = 2
+    let idx: u64 = 0
+    while idx < 1024 {
+        match r.chunks[idx] {
+            .Some(c) => {
+                let payload: Vec<u8> = if c.dirty || c.compression.is_external() {
+                    try { compress(.Zlib, c.data)? } catch { _ => c.compressed.clone() }
+                } else {
+                    c.compressed.clone()
+                }
+                let ctype: Compression = if c.dirty || c.compression.is_external() { .Zlib } else { c.compression }
+                let total = payload.len() + 1
+                let record_len = total + 4
+                let sectors = (record_len + 4095) / 4096
+                let loc = (sector.to_u32() << 8) | sectors.to_u32()
+                let hdr = idx * 4
+                out[hdr] = (loc >> 24).to_u8()
+                out[hdr + 1] = (loc >> 16).to_u8()
+                out[hdr + 2] = (loc >> 8).to_u8()
+                out[hdr + 3] = loc.to_u8()
+                let t_hdr = 4096 + idx * 4
+                out[t_hdr] = (c.timestamp >> 24).to_u8()
+                out[t_hdr + 1] = (c.timestamp >> 16).to_u8()
+                out[t_hdr + 2] = (c.timestamp >> 8).to_u8()
+                out[t_hdr + 3] = c.timestamp.to_u8()
+                store_u32_be(mut out, total.to_u32())
+                out.push(ctype.to_byte())
+                for b in payload { out.push(b) }
+                let pad = sectors * 4096 - record_len
+                let j: u64 = 0
+                while j < pad {
+                    out.push(0u8)
+                    j += 1
+                }
+                sector += sectors
+            }
+            .None => {}
+        }
+        idx += 1
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Region helpers
+
+pub fn mca_file_name(r: Point2i) -> str {
+    "r.${r.x}.${r.z}.mca".clone()
+}
+
+pub fn parse_mca_file_name(name: str) -> Option<Point2i> {
+    let parts = name.split(".")
+    if parts.len() != 4 || parts[0] != "r" || parts[3] != "mca" { return .None }
+    let x = try { std.num.parse_i64(parts[1])? } catch { _ => return .None }
+    let z = try { std.num.parse_i64(parts[2])? } catch { _ => return .None }
+    .Some(Point2i.new(x.to_i32(), z.to_i32()))
+}
+
+test "region roundtrip" {
+    let r = Region.empty(Point2i.new(0, 0))
+    let nbt = bloodmca.write_root(bloodmca.Compound.new())
+    let c = Chunk {
+        location: Point2i.new(0, 0),
+        timestamp: 1234u32,
+        compression: Compression.Zlib,
+        data: nbt,
+        compressed: [],
+        dirty: true,
+    }
+    r.chunks[0] = Option.Some(c)
+    let bytes = Region.to_bytes(r)?
+    let back = Region.from_bytes(Point2i.new(0, 0), bytes)?
+    assert back.count() == 1
+    let got: Chunk = Region.chunk(back, 0) ?? Chunk {
+        location: Point2i.new(0, 0),
+        timestamp: 0u32,
+        compression: Compression.None,
+        data: [],
+        compressed: [],
+        dirty: false,
+    }
+    assert got.timestamp == 1234u32
+    assert got.data.len() > 0
+}
+
+test "zlib compression" {
+    let nbt = bloodmca.write_root(bloodmca.Compound.new())
+    let z = compress(.Zlib, nbt)?
+    let d = decompress(.Zlib, z)?
+    assert d.len() == nbt.len()
+}

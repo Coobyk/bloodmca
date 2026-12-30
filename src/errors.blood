@@ -1,0 +1,24 @@
+namespace bloodmca
+
+@derive(std.Show)
+pub enum Error {
+    Bad { text: str },
+    NotFound { text: str },
+    Io { text: str },
+}
+
+pub fn message(e: Error) -> str {
+    match e {
+        Error.Bad { text } => text.clone(),
+        Error.NotFound { text } => text.clone(),
+        Error.Io { text } => text.clone(),
+    }
+}
+
+pub fn bad(text: str) -> Error {
+    Error.Bad { text: text.clone() }
+}
+
+pub fn not_found(text: str) -> Error {
+    Error.NotFound { text: text.clone() }
+}

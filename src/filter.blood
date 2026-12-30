@@ -1,0 +1,493 @@
+namespace bloodmca
+
+@derive(Copy, Eq)
+pub enum Cmp {
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    Contains,
+    ContainsNot,
+    Intersects,
+    IntersectsNot,
+}
+
+@derive(Copy, Eq)
+pub enum BoolOp {
+    And,
+    Or,
+}
+
+pub enum Filter {
+    XPos(Cmp, i64),
+    ZPos(Cmp, i64),
+    YPos(Cmp, i64),
+    DataVersion(Cmp, i64),
+    InhabitedTime(Cmp, i64),
+    LastUpdate(Cmp, i64),
+    Timestamp(Cmp, i64),
+    Status(Cmp, str),
+    Palette(Cmp, Vec<str>),
+    Biome(Cmp, Vec<str>),
+    Compression(Cmp, i64),
+    LightPopulated(Cmp, bool),
+    TileEntities(Cmp, i64),
+    Structures(Cmp, Vec<str>),
+    EntityNames(Cmp, Vec<str>),
+    EntityAmount(Cmp, i64),
+}
+
+pub enum Expr {
+    Leaf { negated: bool, filter: Filter },
+    Group { negated: bool, op: BoolOp, parts: Vec<Expr> },
+}
+
+fn lower(s: str) -> str {
+    std.text.ascii_lower_str(s)
+}
+
+fn parse_cmp(s: str) -> Option<Cmp> {
+    let t = lower(s)
+    if t == "=" || t == "==" { .Some(.Eq) }
+    else if t == "!=" || t == "≠" { .Some(.Ne) }
+    else if t == "<" { .Some(.Lt) }
+    else if t == ">" { .Some(.Gt) }
+    else if t == "<=" || t == "=<" || t == "≤" { .Some(.Le) }
+    else if t == ">=" || t == "=>" || t == "≥" { .Some(.Ge) }
+    else if t == "contains" || t == "⊃" { .Some(.Contains) }
+    else if t == "!contains" || t == "contains_not" || t == "⊅" { .Some(.ContainsNot) }
+    else if t == "intersects" || t == "∩" { .Some(.Intersects) }
+    else if t == "!intersects" || t == "intersects_not" { .Some(.IntersectsNot) }
+    else { .None }
+}
+
+fn tokenize(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let i: u64 = 0
+    let in_quote = false
+    while i < query.len() {
+        let c = query.byte(i)
+        if c == 34u8 || c == 39u8 {
+            in_quote = !in_quote
+            i += 1
+            continue
+        }
+        if !in_quote && (c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8) {
+            if cur.len() > 0 { out.push(cur.clone()); cur.clear() }
+            i += 1
+            continue
+        }
+        if !in_quote && (c == 40u8 || c == 41u8) {
+            if cur.len() > 0 { out.push(cur.clone()); cur.clear() }
+            out.push(if c == 40u8 { "(" } else { ")" })
+            i += 1
+            continue
+        }
+        if !in_quote && (c == 61u8 || c == 60u8 || c == 62u8 || c == 33u8) {
+            if cur.len() > 0 { out.push(cur.clone()); cur.clear() }
+            let two = i + 1 < query.len() && (query.byte(i + 1) == 61u8)
+            if two {
+                out.push(query[i..i + 2].clone())
+                i += 2
+            } else {
+                out.push(query[i..i + 1].clone())
+                i += 1
+            }
+            continue
+        }
+        cur.push(query[i..i + 1].clone())
+        i += 1
+    }
+    if cur.len() > 0 { out.push(cur) }
+    out
+}
+
+struct Parser {
+    pub tokens: Vec<str>,
+    pub at: u64,
+}
+
+fn Parser.new(tokens: Vec<str>) -> Parser {
+    Parser { tokens: tokens.clone(), at: 0u64 }
+}
+
+fn Parser.peek(p: Parser) -> str {
+    if p.at < p.tokens.len() { p.tokens[p.at].clone() } else { "".clone() }
+}
+
+fn Parser.next(mut p: Parser) -> str {
+    let t = p.peek()
+    if p.at < p.tokens.len() { p.at += 1 }
+    t
+}
+
+fn Parser.eat(mut p: Parser, want: str) -> bool {
+    if lower(p.peek()) == lower(want) {
+        p.at += 1
+        true
+    } else { false }
+}
+
+fn split_values(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in raw.split(",") {
+        let v = x.trim()
+        if v.len() > 0 { out.push(v.clone()) }
+    }
+    out
+}
+
+fn parse_i64(raw: str) -> i64 fails { Error } {
+    try { std.num.parse_i64(raw)? } catch { _ => fail bloodmca.Error.Bad { text: "invalid number '${raw}'" } }
+}
+
+fn expect_leaf(mut p: Parser) -> Expr fails { Error } {
+    let field = p.next()
+    let op = p.next()
+    let cmp = match parse_cmp(op) {
+        .Some(c) => c,
+        .None => fail bloodmca.Error.Bad { text: "invalid operator '${op}'" },
+    }
+    let raw = p.next()
+    if raw == "" {
+        fail bloodmca.Error.Bad { text: "missing value for ${field}" }
+    }
+    let f = lower(field)
+    let filter = if f == "xpos" { Filter.XPos(cmp, parse_i64(raw)?) }
+    else if f == "zpos" { Filter.ZPos(cmp, parse_i64(raw)?) }
+    else if f == "ypos" { Filter.YPos(cmp, parse_i64(raw)?) }
+    else if f == "dataversion" { Filter.DataVersion(cmp, parse_i64(raw)?) }
+    else if f == "inhabitedtime" { Filter.InhabitedTime(cmp, parse_i64(raw)?) }
+    else if f == "lastupdate" { Filter.LastUpdate(cmp, parse_i64(raw)?) }
+    else if f == "timestamp" { Filter.Timestamp(cmp, parse_i64(raw)?) }
+    else if f == "status" { Filter.Status(cmp, raw.clone()) }
+    else if f == "palette" { Filter.Palette(cmp, split_values(raw)) }
+    else if f == "biome" { Filter.Biome(cmp, split_values(raw)) }
+    else if f == "compression" { Filter.Compression(cmp, parse_i64(raw)?) }
+    else if f == "lightpopulated" {
+        let b = lower(raw) == "true" || raw == "1"
+        Filter.LightPopulated(cmp, b)
+    }
+    else if f == "tileentities" { Filter.TileEntities(cmp, parse_i64(raw)?) }
+    else if f == "structures" { Filter.Structures(cmp, split_values(raw)) }
+    else if f == "entities" { Filter.EntityNames(cmp, split_values(raw)) }
+    else if f == "entityamount" { Filter.EntityAmount(cmp, parse_i64(raw)?) }
+    else { fail bloodmca.Error.Bad { text: "unknown filter field '${field}'" } }
+    Expr.Leaf { negated: false, filter: filter }
+}
+
+fn parse_unary(mut p: Parser) -> Expr fails { Error } {
+    let neg = p.eat("not")
+    if p.eat("(") {
+        let inner = parse_or(mut p)?
+        if !p.eat(")") { fail bloodmca.Error.Bad { text: "missing ')' in filter" } }
+        return Expr.Group { negated: neg, op: BoolOp.And, parts: [inner] }
+    }
+    let leaf = expect_leaf(mut p)?
+    match leaf {
+        Expr.Leaf { negated, filter } => Expr.Leaf { negated: neg != negated, filter: filter.clone() },
+        _ => leaf.clone(),
+    }
+}
+
+fn parse_and(mut p: Parser) -> Expr fails { Error } {
+    let parts: Vec<Expr> = []
+    parts.push(parse_unary(mut p)?)
+    while p.eat("and") { parts.push(parse_unary(mut p)?) }
+    if parts.len() == 1 { return parts[0].clone() }
+    Expr.Group { negated: false, op: BoolOp.And, parts: parts }
+}
+
+fn parse_or(mut p: Parser) -> Expr fails { Error } {
+    let parts: Vec<Expr> = []
+    parts.push(parse_and(mut p)?)
+    while p.eat("or") { parts.push(parse_and(mut p)?) }
+    if parts.len() == 1 { return parts[0].clone() }
+    Expr.Group { negated: false, op: BoolOp.Or, parts: parts }
+}
+
+pub fn parse(query: str) -> Expr fails { Error } {
+    let tokens = tokenize(query)
+    if tokens.len() == 0 { fail bloodmca.Error.Bad { text: "empty filter query" } }
+    let p = Parser.new(tokens)
+    let e = parse_or(mut p)?
+    if p.at < p.tokens.len() {
+        fail bloodmca.Error.Bad { text: "unexpected token '${p.tokens[p.at]}'" }
+    }
+    e
+}
+
+// ---------------------------------------------------------------------------
+// Matching
+
+fn num_cmp(c: Cmp, a: i64, b: i64) -> bool {
+    match c {
+        Cmp.Eq => a == b,
+        Cmp.Ne => a != b,
+        Cmp.Lt => a < b,
+        Cmp.Gt => a > b,
+        Cmp.Le => a <= b,
+        Cmp.Ge => a >= b,
+        _ => false,
+    }
+}
+
+fn names_eq(a: str, b: str) -> bool {
+    let aa = lower(a).replace("minecraft:", "")
+    let bb = lower(b).replace("minecraft:", "")
+    aa == bb
+}
+
+fn set_cmp(c: Cmp, a: Vec<str>, b: Vec<str>) -> bool {
+    if c == .Contains || c == .Eq {
+        for x in b.clone() {
+            let found = false
+            for y in a.clone() { if names_eq(y, x) { found = true; break } }
+            if !found { return false }
+        }
+        true
+    } else if c == .ContainsNot || c == .Ne {
+        for x in b.clone() {
+            let found = false
+            for y in a.clone() { if names_eq(y, x) { found = true; break } }
+            if found { return false }
+        }
+        true
+    } else if c == .Intersects {
+        for x in b.clone() {
+            for y in a.clone() { if names_eq(y, x) { return true } }
+        }
+        false
+    } else if c == .IntersectsNot {
+        for x in b.clone() {
+            for y in a.clone() { if names_eq(y, x) { return false } }
+        }
+        true
+    } else { false }
+}
+
+fn f_tag_list(c: Compound, key: str) -> Vec<Tag> {
+    match c.get(key) {
+        .Some(Tag.List(v)) => v,
+        _ => [],
+    }
+}
+
+fn f_tag_compound(c: Compound, key: str) -> Option<Compound> {
+    match c.get(key) {
+        .Some(Tag.Compound(v)) => .Some(v),
+        _ => .None,
+    }
+}
+
+fn list_names(c: Compound, keys: Vec<str>, field: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keys.clone() {
+        let items = f_tag_list(c.clone(), k)
+        for t in items {
+            match t {
+                Tag.Compound(e) => {
+                    match e.get(field) {
+                        .Some(Tag.String(s)) => out.push(s),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn palette_names(data: Compound) -> Vec<str> {
+    let out: Vec<str> = []
+    let sections = match data.get("sections") {
+        .Some(Tag.List(v)) => v,
+        _ => match data.get("Level") {
+            .Some(Tag.Compound(l)) => match l.get("Sections") {
+                .Some(Tag.List(v)) => v,
+                _ => [],
+            },
+            _ => [],
+        },
+    }
+    for s in sections {
+        match s {
+            Tag.Compound(sec) => {
+                match f_tag_compound(sec.clone(), "block_states") {
+                    .Some(bsc) => {
+                        for t in f_tag_list(bsc, "palette") { out.push(palette_entry_name(t)) }
+                    }
+                    .None => {}
+                }
+                for t in f_tag_list(sec, "Palette") { out.push(palette_entry_name(t)) }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn biome_names(data: Compound) -> Vec<str> {
+    let out: Vec<str> = []
+    let sections = match data.get("sections") {
+        .Some(Tag.List(v)) => v,
+        _ => match data.get("Level") {
+            .Some(Tag.Compound(l)) => match l.get("Sections") {
+                .Some(Tag.List(v)) => v,
+                _ => [],
+            },
+            _ => [],
+        },
+    }
+    for s in sections {
+        match s {
+            Tag.Compound(sec) => {
+                match f_tag_compound(sec, "biomes") {
+                    .Some(b) => {
+                        for t in f_tag_list(b, "palette") { out.push(palette_entry_name(t)) }
+                    }
+                    .None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn structure_names(data: Compound) -> Vec<str> {
+    let out: Vec<str> = []
+    match f_tag_compound(data.clone(), "structures") {
+        .Some(st) => {
+            match f_tag_compound(st, "starts") {
+                .Some(starts) => { for k in starts.keys() { out.push(k.clone()) } }
+                .None => {}
+            }
+        }
+        .None => {}
+    }
+    match data.get("Level") {
+        .Some(Tag.Compound(l)) => {
+            match f_tag_compound(l.clone(), "Structures") {
+                .Some(st) => {
+                    match f_tag_compound(st, "Starts") {
+                        .Some(starts) => { for k in starts.keys() { out.push(k.clone()) } }
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn list_len(data: Compound, keys: Vec<str>) -> i64 {
+    for k in keys {
+        match data.get(k) {
+            .Some(Tag.List(v)) => { return v.len().to_i64() }
+            _ => {}
+        }
+        match f_tag_compound(data.clone(), "Level") {
+            .Some(l) => {
+                match l.get(k) {
+                    .Some(Tag.List(v)) => { return v.len().to_i64() }
+                    _ => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    0
+}
+
+fn match_filter(f: Filter, chunk: Chunk) -> bool {
+    if chunk.data.len() == 0 { return false }
+    let root: Compound = try { read_root(chunk.data.clone())? } catch { _ => return false }
+    let dv = data_version(root.clone())
+    let data: Compound = if dv >= 2844 { root.clone() } else { level_from_root(root.clone()) ?? root.clone() }
+    match f {
+        Filter.XPos(cmp, v) => num_cmp(cmp, int_from(data, "xPos", 0).to_i64(), v),
+        Filter.ZPos(cmp, v) => num_cmp(cmp, int_from(data, "zPos", 0).to_i64(), v),
+        Filter.YPos(cmp, v) => num_cmp(cmp, int_from(data, "yPos", 0).to_i64(), v),
+        Filter.DataVersion(cmp, v) => num_cmp(cmp, dv.to_i64(), v),
+        Filter.InhabitedTime(cmp, v) => {
+            let x = match data.get("InhabitedTime") { .Some(t) => t.as_i64() ?? 0, .None => 0 }
+            num_cmp(cmp, x, v)
+        }
+        Filter.LastUpdate(cmp, v) => {
+            let x = match data.get("LastUpdate") { .Some(t) => t.as_i64() ?? 0, .None => 0 }
+            num_cmp(cmp, x, v)
+        }
+        Filter.Timestamp(cmp, v) => num_cmp(cmp, chunk.timestamp.to_i64(), v),
+        Filter.Status(cmp, v) => {
+            let s = string_from(data, "Status", "")
+            match cmp {
+                .Eq => names_eq(s, v),
+                .Ne => !names_eq(s, v),
+                _ => false,
+            }
+        }
+        Filter.Palette(cmp, v) => set_cmp(cmp, palette_names(data), v),
+        Filter.Biome(cmp, v) => set_cmp(cmp, biome_names(data), v),
+        Filter.Compression(cmp, v) => num_cmp(cmp, chunk.compression.to_byte().to_i64(), v),
+        Filter.LightPopulated(cmp, v) => {
+            let lp = match data.get("isLightOn") {
+                .Some(t) => t.as_bool() ?? false,
+                .None => match data.get("LightPopulated") {
+                    .Some(t) => t.as_bool() ?? false,
+                    .None => false,
+                },
+            }
+            if cmp == .Eq { lp == v } else if cmp == .Ne { lp != v } else { false }
+        }
+        Filter.TileEntities(cmp, v) => num_cmp(cmp, list_len(data, ["block_entities", "tile_entities", "TileEntities"]), v),
+        Filter.Structures(cmp, v) => set_cmp(cmp, structure_names(data), v),
+        Filter.EntityNames(cmp, v) => set_cmp(cmp, list_names(data.clone(), ["entities", "Entities"], "id"), v),
+        Filter.EntityAmount(cmp, v) => num_cmp(cmp, list_len(data, ["entities", "Entities"]), v),
+    }
+}
+
+pub fn matches(e: Expr, chunk: Chunk) -> bool {
+    match e {
+        Expr.Leaf { negated, filter } => match_filter(filter, chunk) != negated,
+        Expr.Group { negated, op, parts } => {
+            let base = match op {
+                BoolOp.And => {
+                    let r = true
+                    for p in parts { if !matches(p.clone(), chunk.clone()) { r = false; break } }
+                    r
+                }
+                BoolOp.Or => {
+                    let r = false
+                    for p in parts { if matches(p.clone(), chunk.clone()) { r = true; break } }
+                    r
+                }
+            }
+            base != negated
+        }
+    }
+}
+
+test "filter parse and match" {
+    let e = parse("DataVersion >= 3000 AND Status=full")?
+    let nbt = Compound.new()
+    nbt.set("DataVersion", Tag.Int(3465))
+    nbt.set("Status", Tag.String("full"))
+    let c = Chunk {
+        location: Point2i.new(0, 0),
+        timestamp: 0u32,
+        compression: .Zlib,
+        data: write_root(nbt),
+        compressed: [],
+        dirty: false,
+    }
+    assert matches(e, c.clone())
+    let e2 = parse("Palette contains minecraft:stone OR Status=empty")?
+    assert !matches(e2, c)
+}

@@ -1,0 +1,349 @@
+namespace bloodmca
+
+pub struct World {
+    pub root: str,
+    pub dimension: str,
+    pub region_dir: str,
+}
+
+pub fn open_world(root: str, want_dimension: str) -> World needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    let dims = detect_dimensions(root)
+    if dims.len() == 0 {
+        fail bloodmca.Error.NotFound { text: "no dimensions found in ${root}" }
+    }
+    let chosen = if want_dimension.len() == 0 {
+        dims[0].clone()
+    } else {
+        let found = ""
+        for d in dims.clone() {
+            if dimension_name(d.clone()) == want_dimension || d == want_dimension {
+                found = d.clone()
+                break
+            }
+        }
+        if found == "" {
+            fail bloodmca.Error.NotFound { text: "dimension '${want_dimension}' not found" }
+        }
+        found
+    }
+    World { root: root.clone(), dimension: chosen.clone(), region_dir: region_dir(chosen) }
+}
+
+pub fn region_positions(w: World) -> Vec<Point2i> needs { std.sys.Fs } {
+    scan_regions(w.region_dir)
+}
+
+pub fn info(w: World) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+    let regs = region_positions(w)
+    let chunks: u64 = 0
+    for p in regs.clone() {
+        let r_opt: Option<Region> = try { Option.Some(read_region(w.region_dir, p)?) } catch { _ => Option.None }
+        match r_opt {
+            .Some(r) => { chunks += r.count() }
+            .None => {}
+        }
+    }
+    let _ = try { std.sys.Stdio.write_out("world: ${w.root}\ndimension: ${w.dimension}\nregions: ${regs.len()}\nchunks: ${chunks}\n")?; true } catch { _ => false }
+}
+
+pub fn load_selection(path: str) -> Selection needs { std.sys.Fs } fails { Error } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => fail bloodmca.Error.Io { text: "could not read ${path}" } }
+    Selection.from_csv(text)?
+}
+
+pub fn save_selection(path: str, sel: Selection) needs { std.sys.Fs } fails { Error } {
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(sel.to_csv()))? } catch { _ => fail bloodmca.Error.Io { text: "could not write ${path}" } }
+}
+
+pub fn apply_filter_to_selection(w: World, mut sel: Selection, query: str) needs { std.sys.Fs } fails { Error } {
+    let expr = parse(query)?
+    let regs = region_positions(w)
+    for rp in regs {
+        let reg = read_region(w.region_dir, rp)?
+        let i: u64 = 0
+        while i < 1024 {
+            match reg.chunks[i] {
+                .Some(ch) => {
+                    if matches(expr.clone(), ch.clone()) {
+                        let c = Point2i.from_chunk_index(i.to_i32()).add_p(rp.region_to_chunk())
+                        sel.add_chunk(c)
+                    }
+                }
+                .None => {}
+            }
+            i += 1
+        }
+    }
+}
+
+pub fn add_regions_to_selection(mut sel: Selection, regs: Vec<Point2i>) {
+    for r in regs { let _ = sel.add_region(r.as_long()) }
+}
+
+pub fn export_world(w: World, sel: Selection, out_dir: str) needs { std.sys.Fs } fails { Error } {
+    let out_region = std.path.join(out_dir, "region")
+    let _ = try { std.sys.Fs.make_dir_all(out_region.clone())?; true } catch { _ => fail bloodmca.Error.Io { text: "could not create ${out_region}" } }
+    let regs = region_positions(w)
+    for rp in regs {
+        match sel.selected_chunks(rp) {
+            .Some(cs) => {
+                if cs.is_empty() { continue }
+                let src = read_region(w.region_dir, rp)?
+                let dst = Region.empty(rp)
+                let i: u64 = 0
+                while i < 1024 {
+                    if cs.get(i) {
+                        match src.chunks[i] {
+                            .Some(c) => { dst.chunks[i] = Option.Some(c.clone()) }
+                            .None => {}
+                        }
+                    }
+                    i += 1
+                }
+                let bytes = Region.to_bytes(dst)?
+                let path = std.path.join(out_region, mca_file_name(rp))
+                try { std.sys.Fs.write_atomic(path, bytes)? } catch { _ => fail bloodmca.Error.Io { text: "could not write ${path}" } }
+            }
+            .None => {
+                let path = std.path.join(w.region_dir, mca_file_name(rp))
+                let data = try { std.sys.Fs.read(path)? } catch { _ => [] }
+                if data.len() > 0 {
+                    let to = std.path.join(out_region, mca_file_name(rp))
+                    try { std.sys.Fs.write_atomic(to, data)? } catch { _ => fail bloodmca.Error.Io { text: "could not write region" } }
+                }
+            }
+        }
+    }
+    let data = Compound.new()
+    let ver = Compound.new()
+    ver.set("Id", Tag.Int(3465))
+    ver.set("Name", Tag.String("bloodmca export"))
+    data.set("DataVersion", Tag.Int(3465))
+    data.set("Version", Tag.Compound(ver))
+    data.set("LevelName", Tag.String("bloodmca export"))
+    let root = Compound.new()
+    root.set("Data", Tag.Compound(data))
+    let nbt = write_root(root)
+    let gz = std.compress.gzip.compress(nbt)
+    let level = std.path.join(out_dir, "level.dat")
+    try { std.sys.Fs.write_atomic(level, gz)? } catch { _ => fail bloodmca.Error.Io { text: "could not write level.dat" } }
+}
+
+pub fn delete_chunks(w: World, sel: Selection) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    if sel.is_empty() { fail bloodmca.Error.Bad { text: "selection is empty" } }
+    let stamp = backup_stamp()
+    let regs = region_positions(w)
+    for rp in regs {
+        match sel.selected_chunks(rp) {
+            .Some(cs) => {
+                if cs.is_empty() { continue }
+                let _ = backup_region(w.region_dir, rp, stamp)
+                let reg = read_region(w.region_dir, rp)?
+                let i: u64 = 0
+                while i < 1024 {
+                    if cs.get(i) { reg.chunks[i] = Option.None }
+                    i += 1
+                }
+                write_region(w.region_dir, reg)?
+            }
+            .None => {
+                let _ = backup_region(w.region_dir, rp, stamp)
+                let path = std.path.join(w.region_dir, mca_file_name(rp))
+                try { std.sys.Fs.remove(path)? } catch { _ => {} }
+            }
+        }
+    }
+}
+
+pub fn defragment(w: World) needs { std.sys.Fs } fails { Error } {
+    let regs = region_positions(w)
+    for rp in regs {
+        let reg = read_region(w.region_dir, rp)?
+        write_region(w.region_dir, reg)?
+    }
+}
+
+pub fn render_world(w: World, out_png: str) needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    let regs = region_positions(w)
+    if regs.len() == 0 { fail bloodmca.Error.NotFound { text: "no regions to render" } }
+    let minx = regs[0].x
+    let maxx = regs[0].x
+    let minz = regs[0].z
+    let maxz = regs[0].z
+    for r in regs.clone() {
+        if r.x < minx { minx = r.x }
+        if r.x > maxx { maxx = r.x }
+        if r.z < minz { minz = r.z }
+        if r.z > maxz { maxz = r.z }
+    }
+    let cols = (maxx - minx + 1).to_u64()
+    let rows = (maxz - minz + 1).to_u64()
+    let width = cols * 512u64
+    let height = rows * 512u64
+    let pixels: Vec<u32> = Vec.filled<u32>(width * height, BACKGROUND)
+    let colors = ColorTable.load()
+    let settings = RenderSettings.default()
+    for rp in regs {
+        let reg = read_region(w.region_dir, rp)?
+        let tile = render_region(reg.chunks, colors.clone(), settings.clone())
+        let ox = (rp.x - minx).to_u64() * 512u64
+        let oy = (rp.z - minz).to_u64() * 512u64
+        let y: u64 = 0
+        while y < 512 {
+            let x: u64 = 0
+            while x < 512 {
+                pixels[(oy + y) * width + (ox + x)] = tile[y * 512u64 + x]
+                x += 1
+            }
+            y += 1
+        }
+    }
+    let png = write_png(pixels, width, height)
+    try { std.sys.Fs.write_atomic(out_png, png)? } catch { _ => fail bloodmca.Error.Io { text: "could not write ${out_png}" } }
+}
+
+pub fn parse_value(kind: str, raw: str) -> Option<Tag> {
+    let k = std.text.ascii_lower_str(kind)
+    if k == "byte" {
+        let v = try { std.num.parse_i64(raw)? } catch { _ => return .None }
+        .Some(Tag.Byte(v.to_i8()))
+    } else if k == "short" {
+        let v = try { std.num.parse_i64(raw)? } catch { _ => return .None }
+        .Some(Tag.Short(v.to_i16()))
+    } else if k == "int" {
+        let v = try { std.num.parse_i64(raw)? } catch { _ => return .None }
+        .Some(Tag.Int(v.to_i32()))
+    } else if k == "long" {
+        let v = try { std.num.parse_i64(raw)? } catch { _ => return .None }
+        .Some(Tag.Long(v))
+    } else if k == "float" {
+        let v = try { std.num.parse_f64(raw)? } catch { _ => return .None }
+        .Some(Tag.Float(v.to_f32()))
+    } else if k == "double" {
+        let v = try { std.num.parse_f64(raw)? } catch { _ => return .None }
+        .Some(Tag.Double(v))
+    } else if k == "string" || k == "str" {
+        .Some(Tag.String(raw.clone()))
+    } else if k == "bool" || k == "boolean" {
+        .Some(Tag.Byte(if raw == "true" || raw == "1" { 1i8 } else { 0i8 }))
+    } else { .None }
+}
+
+pub fn set_chunk_field(w: World, sel: Selection, path: str, kind: str, raw: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let value = match parse_value(kind, raw) {
+        .Some(v) => v,
+        .None => fail bloodmca.Error.Bad { text: "invalid value '${raw}' for type '${kind}'" },
+    }
+    let stamp = backup_stamp()
+    let changed: u64 = 0
+    let regs = region_positions(w)
+    for rp in regs {
+        let selected = sel.selected_chunks(rp)
+        if selected is .Some(cs) && cs.is_empty() { continue }
+        let _ = backup_region(w.region_dir, rp, stamp)
+        let reg = read_region(w.region_dir, rp)?
+        let i: u64 = 0
+        let touched = false
+        while i < 1024 {
+            let want = match selected.clone() {
+                .None => reg.chunks[i] is .Some(_),
+                .Some(cs) => cs.get(i),
+            }
+            if want {
+                match reg.chunks[i] {
+                    .Some(ch) => {
+                        if ch.data.len() > 0 {
+                            let root_opt: Option<Compound> = try { Option.Some(read_root(ch.data.clone())?) } catch { _ => Option.None }
+                            match root_opt {
+                                .Some(root) => {
+                                    if set_path(mut root, path.clone(), value.clone()) {
+                                        let nch = ch.clone()
+                                        nch.data = write_root(root)
+                                        nch.dirty = true
+                                        reg.chunks[i] = Option.Some(nch)
+                                        changed += 1
+                                        touched = true
+                                    }
+                                }
+                                .None => {}
+                            }
+                        }
+                    }
+                    .None => {}
+                }
+            }
+            i += 1
+        }
+        if touched { write_region(w.region_dir, reg)? }
+    }
+    changed
+}
+
+pub fn render_overlay(w: World, out_png: str, typ_name: str, min: i64, max: i64) needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    let typ = match OverlayType.from_name(typ_name) {
+        .Some(t) => t,
+        .None => fail bloodmca.Error.Bad { text: "unknown overlay type '${typ_name}'" },
+    }
+    let o = Overlay.new(typ)
+    o.min = min
+    o.max = max
+    o.active = true
+    if !o.is_valid() { fail bloodmca.Error.Bad { text: "overlay max must be greater than min" } }
+    let regs = region_positions(w)
+    if regs.len() == 0 { fail bloodmca.Error.NotFound { text: "no regions" } }
+    let bx = regs[0].x
+    let ex = regs[0].x
+    let bz = regs[0].z
+    let ez = regs[0].z
+    for r in regs.clone() {
+        if r.x < bx { bx = r.x }
+        if r.x > ex { ex = r.x }
+        if r.z < bz { bz = r.z }
+        if r.z > ez { ez = r.z }
+    }
+    let width = (ex - bx + 1).to_u64() * 32u64
+    let height = (ez - bz + 1).to_u64() * 32u64
+    let pixels: Vec<u32> = Vec.filled<u32>(width * height, BACKGROUND)
+    for rp in regs {
+        let reg = read_region(w.region_dir, rp)?
+        let ox = (rp.x - bx).to_u64() * 32u64
+        let oy = (rp.z - bz).to_u64() * 32u64
+        let i: u64 = 0
+        while i < 1024 {
+            match reg.chunks[i] {
+                .Some(ch) => {
+                    let rel = Point2i.from_chunk_index(i.to_i32())
+                    let global = rel.add_p(rp.region_to_chunk())
+                    let v = o.metric(ch.clone(), global.clone())
+                    let c = o.color_grade(v)
+                    if (c >> 24) != 0 {
+                        pixels[(oy + rel.z.to_u64()) * width + (ox + rel.x.to_u64())] = c
+                    }
+                }
+                .None => {}
+            }
+            i += 1
+        }
+    }
+    let png = write_png(pixels, width, height)
+    try { std.sys.Fs.write_atomic(out_png, png)? } catch { _ => fail bloodmca.Error.Io { text: "could not write ${out_png}" } }
+}
+
+pub fn selection_for_regions(w: World, cs: Vec<Point2i>) -> Selection {
+    let sel = Selection.new()
+    add_regions_to_selection(mut sel, cs)
+    sel
+}
+
+test "selection save load" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodmca-ops")?
+        defer dir.close()?
+        let p = std.path.join(dir.path(), "sel.csv")
+        let sel = Selection.new()
+        sel.add_chunk(Point2i.new(4, -3))
+        save_selection(p.clone(), sel)?
+        let back = load_selection(p)?
+        assert back.is_chunk_selected(Point2i.new(4, -3))
+    }
+}

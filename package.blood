@@ -1,0 +1,8 @@
+Package {
+    name: "bloodmca"
+    version: "0.1.0"
+    entry: "bloodmca.main"
+    ffi: Ffi {}
+    test_caps: [.Env, .Fs]
+    deps: [Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }]
+}

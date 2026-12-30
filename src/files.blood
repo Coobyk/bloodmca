@@ -1,0 +1,122 @@
+namespace bloodmca
+
+pub fn has_mca_files(dir: str) -> bool needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return false }
+    for e in entries {
+        if parse_mca_file_name(e.name).is_some() { return true }
+    }
+    false
+}
+
+pub fn is_valid_dimension(dir: str) -> bool needs { std.sys.Fs } {
+    has_mca_files(std.path.join(dir, "region"))
+}
+
+priv fn push_unique(mut out: Vec<str>, path: str) {
+    if !out.contains(path) { out.push(path.clone()) }
+}
+
+priv fn scan_datapack_dimensions(dir: str, depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth >= 4 { return }
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return }
+    for e in entries {
+        let p = std.path.join(dir, e.name)
+        if is_valid_dimension(p) {
+            push_unique(mut out, p)
+        } else {
+            scan_datapack_dimensions(p, depth + 1, mut out)
+        }
+    }
+}
+
+pub fn detect_dimensions(world_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for sub in [
+        "dimensions/minecraft/overworld",
+        "dimensions/minecraft/the_nether",
+        "dimensions/minecraft/the_end",
+    ] {
+        let p = std.path.join(world_dir, sub)
+        if is_valid_dimension(p) { push_unique(mut out, p) }
+    }
+    let dims = std.path.join(world_dir, "dimensions")
+    scan_datapack_dimensions(dims, 0u64, mut out)
+    if is_valid_dimension(world_dir) { push_unique(mut out, world_dir.clone()) }
+    for sub in ["DIM-1", "DIM1"] {
+        let p = std.path.join(world_dir, sub)
+        if is_valid_dimension(p) { push_unique(mut out, p) }
+    }
+    let entries = try { std.sys.Fs.list(world_dir)? } catch { _ => return out }
+    for e in entries {
+        if e.name.starts_with("DIM") {
+            let p = std.path.join(world_dir, e.name)
+            if is_valid_dimension(p) { push_unique(mut out, p) }
+        }
+    }
+    out
+}
+
+pub fn region_dir(dimension: str) -> str {
+    std.path.join(dimension, "region")
+}
+
+pub fn scan_regions(region_dir: str) -> Vec<Point2i> needs { std.sys.Fs } {
+    let out: Vec<Point2i> = []
+    let entries = try { std.sys.Fs.list(region_dir)? } catch { _ => return out }
+    for e in entries {
+        match parse_mca_file_name(e.name) {
+            .Some(p) => out.push(p),
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn read_region(region_dir: str, location: Point2i) -> Region needs { std.sys.Fs } fails { Error } {
+    let path = std.path.join(region_dir, mca_file_name(location))
+    let data = try { std.sys.Fs.read(path)? } catch { _ => return Region.empty(location) }
+    Region.from_bytes(location, data)?
+}
+
+pub fn write_region(region_dir: str, reg: Region) needs { std.sys.Fs } fails { Error } {
+    let path = std.path.join(region_dir, mca_file_name(reg.location))
+    let bytes = Region.to_bytes(reg)?
+    try { std.sys.Fs.write_atomic(path, bytes)? } catch { _ => fail bloodmca.Error.Io { text: "could not write ${path}" } }
+}
+
+pub fn backup_stamp() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000_000u64
+}
+
+pub fn backup_region(region_dir: str, location: Point2i, stamp: u64) -> bool needs { std.sys.Fs } {
+    let path = std.path.join(region_dir, mca_file_name(location))
+    let exists = try { std.sys.Fs.exists(path)? } catch { _ => false }
+    if !exists { return false }
+    let dim = try { std.path.parent(region_dir)? } catch { _ => return false }
+    let dir = std.path.join(dim, "mca-selector-backups/${stamp}")
+    let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
+    let to = std.path.join(dir, mca_file_name(location))
+    let _ = try { std.sys.Fs.copy_file(path, to)?; true } catch { _ => false }
+    true
+}
+
+pub fn dimension_name(dim: str) -> str {
+    let parts = dim.split("/")
+    if parts.len() == 0 { return "".clone() }
+    parts[parts.len() - 1].clone()
+}
+
+test "detect dimension" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodmca-files")?
+        defer dir.close()?
+        let world = std.path.join(dir.path(), "world")
+        let reg_dir = std.path.join(world, "region")
+        std.sys.Fs.make_dir_all(reg_dir)?
+        let bytes = Region.to_bytes(Region.empty(Point2i.new(0, 0)))?
+        std.sys.Fs.write(std.path.join(reg_dir, "r.0.0.mca"), bytes)?
+        let dims = detect_dimensions(world)
+        assert dims.len() == 1
+        assert scan_regions(reg_dir).len() == 1
+    }
+}

@@ -1,0 +1,66 @@
+namespace bloodmca
+
+priv fn png_u32_be(mut out: Vec<u8>, v: u32) {
+    out.push((v >> 24).to_u8())
+    out.push((v >> 16).to_u8())
+    out.push((v >> 8).to_u8())
+    out.push(v.to_u8())
+}
+
+priv fn png_chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
+    png_u32_be(mut out, data.len().to_u32())
+    let start = out.len()
+    let i: u64 = 0
+    while i < kind.len() {
+        out.push(kind.byte(i))
+        i += 1
+    }
+    for b in data { out.push(b) }
+    let crc = std.hash.crc32(out[start..out.len()])
+    png_u32_be(mut out, crc)
+}
+
+pub fn write_png(pixels: Vec<u32>, width: u64, height: u64) -> Vec<u8> {
+    let raw: Vec<u8> = Vec.with_capacity<u8>(height * (1u64 + width * 4u64))
+    let y: u64 = 0
+    while y < height {
+        raw.push(0u8)
+        let x: u64 = 0
+        while x < width {
+            let p = pixels[y * width + x]
+            raw.push(((p >> 16) & 0xFF).to_u8())
+            raw.push(((p >> 8) & 0xFF).to_u8())
+            raw.push((p & 0xFF).to_u8())
+            raw.push(((p >> 24) & 0xFF).to_u8())
+            x += 1
+        }
+        y += 1
+    }
+    let z = std.compress.deflate.deflate_zlib_level(raw, 6u8)
+    let out: Vec<u8> = Vec.with_capacity<u8>(z.len() + 64u64)
+    for b in [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8] {
+        out.push(b)
+    }
+    let ihdr: Vec<u8> = []
+    png_u32_be(mut ihdr, width.to_u32())
+    png_u32_be(mut ihdr, height.to_u32())
+    ihdr.push(8u8)
+    ihdr.push(6u8)
+    ihdr.push(0u8)
+    ihdr.push(0u8)
+    ihdr.push(0u8)
+    png_chunk(mut out, "IHDR", ihdr)
+    png_chunk(mut out, "IDAT", z)
+    png_chunk(mut out, "IEND", [])
+    out
+}
+
+test "png header" {
+    let px = Vec.filled<u32>(4u64, 0xFFFF0000u32)
+    let png = write_png(px, 2u64, 2u64)
+    assert png.len() > 32
+    assert png[0] == 0x89u8
+    assert png[1] == 0x50u8
+    assert png[2] == 0x4Eu8
+    assert png[3] == 0x47u8
+}

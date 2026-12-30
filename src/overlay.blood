@@ -1,0 +1,138 @@
+namespace bloodmca
+
+@derive(Copy, Eq, Hash)
+pub enum OverlayType {
+    InhabitedTime,
+    Timestamp,
+    LastUpdate,
+    EntityAmount,
+    TileEntityAmount,
+    DataVersion,
+    AverageHeight,
+    BlockAmount,
+    SlimeChunks,
+    SkyLight,
+    BlockLight,
+}
+
+pub fn OverlayType.name(t: OverlayType) -> str {
+    match t {
+        .InhabitedTime => "InhabitedTime",
+        .Timestamp => "Timestamp",
+        .LastUpdate => "LastUpdate",
+        .EntityAmount => "#Entities",
+        .TileEntityAmount => "#TileEntities",
+        .DataVersion => "DataVersion",
+        .AverageHeight => "AverageHeight",
+        .BlockAmount => "#Blocks",
+        .SlimeChunks => "SlimeChunks",
+        .SkyLight => "SkyLight",
+        .BlockLight => "BlockLight",
+    }
+}
+
+pub fn OverlayType.from_name(name: str) -> Option<OverlayType> {
+    let n = std.text.ascii_lower_str(name)
+    if n == "inhabitedtime" { .Some(.InhabitedTime) }
+    else if n == "timestamp" { .Some(.Timestamp) }
+    else if n == "lastupdate" { .Some(.LastUpdate) }
+    else if n == "entityamount" || n == "#entities" { .Some(.EntityAmount) }
+    else if n == "tileentityamount" || n == "#tileentities" { .Some(.TileEntityAmount) }
+    else if n == "dataversion" { .Some(.DataVersion) }
+    else if n == "averageheight" { .Some(.AverageHeight) }
+    else if n == "blockamount" || n == "#blocks" { .Some(.BlockAmount) }
+    else if n == "slimechunks" { .Some(.SlimeChunks) }
+    else if n == "skylight" { .Some(.SkyLight) }
+    else if n == "blocklight" { .Some(.BlockLight) }
+    else { .None }
+}
+
+@derive(Copy)
+pub struct Overlay {
+    pub typ: OverlayType,
+    pub active: bool,
+    pub min: i64,
+    pub max: i64,
+    pub min_hue: f32,
+    pub max_hue: f32,
+}
+
+pub fn Overlay.new(typ: OverlayType) -> Overlay {
+    Overlay { typ: typ, active: false, min: 0i64, max: 0i64, min_hue: 0.666_666_7f32, max_hue: 0.0f32 }
+}
+
+pub fn Overlay.is_valid(o: Overlay) -> bool {
+    o.max > o.min
+}
+
+fn hue_rgb(p: f32, q: f32, t: f32) -> u32 {
+    let tt0 = if t < 0.0 { t + 1.0 } else if t > 1.0 { t - 1.0 } else { t }
+    let v = if tt0 < 1.0 / 6.0 { p + (q - p) * 6.0 * tt0 }
+    else if tt0 < 0.5 { q }
+    else if tt0 < 2.0 / 3.0 { p + (q - p) * (2.0 / 3.0 - tt0) * 6.0 }
+    else { p }
+    (v * 255.0).to_u32()
+}
+
+pub fn hsb(h: f32, s: f32, v: f32) -> u32 {
+    let hh = if h < 0.0 { h + 1.0 } else if h > 1.0 { h - 1.0 } else { h }
+    if s == 0.0 { return 0xFF00_0000 | (v * 255.0).to_u32() << 16 | (v * 255.0).to_u32() << 8 | (v * 255.0).to_u32() }
+    let q = if v < 0.5 { v * (1.0 + s) } else { v + s - v * s }
+    let p = 2.0 * v - q
+    let r = hue_rgb(p, q, hh + 1.0 / 3.0)
+    let g = hue_rgb(p, q, hh)
+    let b = hue_rgb(p, q, hh - 1.0 / 3.0)
+    0xFF00_0000 | (r << 16) | (g << 8) | b
+}
+
+pub fn Overlay.color_grade(o: Overlay, value: i64) -> u32 {
+    if !o.is_valid() || value < o.min || value > o.max { return 0x0000_0000 }
+    let t = (value - o.min).to_f32() / (o.max - o.min).to_f32()
+    let hue = o.min_hue + (o.max_hue - o.min_hue) * t
+    hsb(hue, 0.8f32, 1.0f32)
+}
+
+fn section_palette_count(root: Compound) -> i64 {
+    let data: Compound = if data_version(root.clone()) >= 2844 { root.clone() } else { level_from_root(root.clone()) ?? root.clone() }
+    match data.get("sections") {
+        .Some(Tag.List(v)) => v.len().to_i64(),
+        _ => match data.get("Sections") {
+            .Some(Tag.List(v)) => v.len().to_i64(),
+            _ => 0,
+        },
+    }
+}
+
+pub fn Overlay.metric(o: Overlay, chunk: Chunk, location: Point2i) -> i64 {
+    if chunk.data.len() == 0 { return 0 }
+    let root: Compound = try { read_root(chunk.data.clone())? } catch { _ => return 0 }
+    let dv = data_version(root.clone())
+    let data: Compound = if dv >= 2844 { root.clone() } else { level_from_root(root.clone()) ?? root.clone() }
+    match o.typ {
+        .InhabitedTime => match data.get("InhabitedTime") { .Some(t) => t.as_i64() ?? 0, .None => 0 },
+        .Timestamp => chunk.timestamp.to_i64(),
+        .LastUpdate => match data.get("LastUpdate") { .Some(t) => t.as_i64() ?? 0, .None => 0 },
+        .DataVersion => dv.to_i64(),
+        .EntityAmount | .TileEntityAmount | .AverageHeight | .BlockAmount | .SkyLight | .BlockLight => section_palette_count(data),
+        .SlimeChunks => {
+            let b = location.chunk_to_block()
+            let x = b.x.to_i64()
+            let z = b.z.to_i64()
+            ((x * x) + (z * z)) % 7
+        }
+    }
+}
+
+pub fn Overlay.size(o: Overlay) -> u64 { 32u64 * 32u64 }
+
+test "overlay color grade" {
+    let o = Overlay.new(.InhabitedTime)
+    o.min = 0i64
+    o.max = 100i64
+    o.active = true
+    assert o.is_valid()
+    let c = o.color_grade(50i64)
+    assert (c >> 24) == 0xFFu32
+    let outside = o.color_grade(101i64)
+    assert outside == 0u32
+}

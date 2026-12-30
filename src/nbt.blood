@@ -1,0 +1,519 @@
+namespace bloodmca
+
+pub const TAG_END: u8 = 0
+pub const TAG_BYTE: u8 = 1
+pub const TAG_SHORT: u8 = 2
+pub const TAG_INT: u8 = 3
+pub const TAG_LONG: u8 = 4
+pub const TAG_FLOAT: u8 = 5
+pub const TAG_DOUBLE: u8 = 6
+pub const TAG_BYTE_ARRAY: u8 = 7
+pub const TAG_STRING: u8 = 8
+pub const TAG_LIST: u8 = 9
+pub const TAG_COMPOUND: u8 = 10
+pub const TAG_INT_ARRAY: u8 = 11
+pub const TAG_LONG_ARRAY: u8 = 12
+
+pub struct Compound {
+    pub entries: Vec<(str, Tag)>,
+}
+
+pub enum Tag {
+    End,
+    Byte(i8),
+    Short(i16),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    ByteArray(Vec<u8>),
+    String(str),
+    List(Vec<Tag>),
+    Compound(Compound),
+    IntArray(Vec<i32>),
+    LongArray(Vec<i64>),
+}
+
+pub fn Compound.new() -> Compound {
+    Compound { entries: [] }
+}
+
+pub fn Compound.len(c: Compound) -> u64 {
+    c.entries.len()
+}
+
+pub fn Compound.is_empty(c: Compound) -> bool {
+    c.entries.len() == 0
+}
+
+priv fn find_index(c: Compound, key: str) -> Option<u64> {
+    let i: u64 = 0
+    for (k, _) in c.entries {
+        if k == key { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+pub fn Compound.get(c: Compound, key: str) -> Option<Tag> {
+    match find_index(c, key) {
+        .Some(i) => .Some(c.entries[i].1.clone()),
+        .None => .None,
+    }
+}
+
+pub fn Compound.contains(c: Compound, key: str) -> bool {
+    find_index(c, key).is_some()
+}
+
+pub fn Compound.set(mut c: Compound, key: str, value: Tag) {
+    match find_index(c, key) {
+        .Some(i) => { c.entries[i].1 = value.clone() }
+        .None => { c.entries.push((key.clone(), value.clone())) }
+    }
+}
+
+pub fn Compound.remove(mut c: Compound, key: str) -> Option<Tag> {
+    match find_index(c, key) {
+        .Some(i) => {
+            let removed = c.entries[i].1.clone()
+            let kept: Vec<(str, Tag)> = Vec.with_capacity<(str, Tag)>(c.entries.len() - 1)
+            let j: u64 = 0
+            for (k, t) in c.entries {
+                if j != i { kept.push((k.clone(), t.clone())) }
+                j += 1
+            }
+            c.entries = kept
+            .Some(removed)
+        }
+        .None => .None,
+    }
+}
+
+pub fn Compound.keys(c: Compound) -> Vec<str> {
+    let out: Vec<str> = []
+    for (k, _) in c.entries { out.push(k.clone()) }
+    out
+}
+
+pub fn Tag.id(t: Tag) -> u8 {
+    match t {
+        Tag.End => TAG_END,
+        Tag.Byte(_) => TAG_BYTE,
+        Tag.Short(_) => TAG_SHORT,
+        Tag.Int(_) => TAG_INT,
+        Tag.Long(_) => TAG_LONG,
+        Tag.Float(_) => TAG_FLOAT,
+        Tag.Double(_) => TAG_DOUBLE,
+        Tag.ByteArray(_) => TAG_BYTE_ARRAY,
+        Tag.String(_) => TAG_STRING,
+        Tag.List(_) => TAG_LIST,
+        Tag.Compound(_) => TAG_COMPOUND,
+        Tag.IntArray(_) => TAG_INT_ARRAY,
+        Tag.LongArray(_) => TAG_LONG_ARRAY,
+    }
+}
+
+pub fn Tag.as_compound(t: Tag) -> Option<Compound> {
+    match t {
+        Tag.Compound(c) => .Some(c.clone()),
+        _ => .None,
+    }
+}
+
+pub fn Tag.as_list(t: Tag) -> Option<Vec<Tag>> {
+    match t {
+        Tag.List(v) => .Some(v.clone()),
+        _ => .None,
+    }
+}
+
+pub fn Tag.as_string(t: Tag) -> Option<str> {
+    match t {
+        Tag.String(s) => .Some(s.clone()),
+        _ => .None,
+    }
+}
+
+pub fn Tag.as_i64(t: Tag) -> Option<i64> {
+    match t {
+        Tag.Byte(v) => .Some(v.to_i64()),
+        Tag.Short(v) => .Some(v.to_i64()),
+        Tag.Int(v) => .Some(v.to_i64()),
+        Tag.Long(v) => .Some(v),
+        _ => .None,
+    }
+}
+
+pub fn Tag.as_i32(t: Tag) -> Option<i32> {
+    match t {
+        Tag.Byte(v) => .Some(v.to_i32()),
+        Tag.Short(v) => .Some(v.to_i32()),
+        Tag.Int(v) => .Some(v),
+        Tag.Long(v) => .Some(v.to_i32()),
+        _ => .None,
+    }
+}
+
+pub fn Tag.as_bool(t: Tag) -> Option<bool> {
+    match t {
+        Tag.Byte(v) => .Some(v != 0),
+        _ => .None,
+    }
+}
+
+pub fn Tag.as_i64_list(t: Tag) -> Option<Vec<i64>> {
+    match t {
+        Tag.LongArray(v) => .Some(v.clone()),
+        Tag.IntArray(v) => {
+            let out: Vec<i64> = []
+            for x in v { out.push(x.to_i64()) }
+            .Some(out)
+        }
+        _ => .None,
+    }
+}
+
+pub fn int_from(c: Compound, key: str, fallback: i32) -> i32 {
+    match c.get(key) {
+        .Some(t) => match t.as_i32() { .Some(v) => v, .None => fallback },
+        .None => fallback,
+    }
+}
+
+pub fn string_from(c: Compound, key: str, fallback: str) -> str {
+    match c.get(key) {
+        .Some(t) => match t.as_string() { .Some(v) => v, .None => fallback.clone() },
+        .None => fallback.clone(),
+    }
+}
+
+pub fn level_from_root(root: Compound) -> Option<Compound> {
+    match root.get("Level") {
+        .Some(t) => t.as_compound(),
+        .None => .None,
+    }
+}
+
+pub fn data_version(root: Compound) -> i32 {
+    match root.get("DataVersion") {
+        .Some(t) => match t.as_i32() { .Some(v) => v, .None => 0 },
+        .None => match root.get("Level") {
+            .Some(l) => match l.as_compound() {
+                .Some(c) => match c.get("DataVersion") {
+                    .Some(t) => match t.as_i32() { .Some(v) => v, .None => 0 },
+                    .None => 0,
+                },
+                .None => 0,
+            },
+            .None => 0,
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Binary reader
+
+pub struct Reader {
+    pub data: Vec<u8>,
+    pub at: u64,
+}
+
+pub fn Reader.new(move data: Vec<u8>) -> Reader {
+    Reader { data: move data, at: 0u64 }
+}
+
+priv fn take(mut r: Reader) -> u8 fails { Error } {
+    if r.at >= r.data.len() {
+        fail bloodmca.Error.Bad { text: "unexpected end of NBT data" }
+    }
+    let b = r.data[r.at]
+    r.at += 1
+    b
+}
+
+priv fn take_n(mut r: Reader, n: u64) -> Vec<u8> fails { Error } {
+    if r.at + n > r.data.len() {
+        fail bloodmca.Error.Bad { text: "unexpected end of NBT data" }
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0
+    while i < n {
+        out.push(r.data[r.at])
+        r.at += 1
+        i += 1
+    }
+    out
+}
+
+pub fn Reader.u8(mut r: Reader) -> u8 fails { Error } { take(mut r)? }
+pub fn Reader.i8(mut r: Reader) -> i8 fails { Error } { take(mut r)?.to_i8() }
+
+pub fn Reader.u16(mut r: Reader) -> u16 fails { Error } {
+    let a = take(mut r)?.to_u16()
+    let b = take(mut r)?.to_u16()
+    (a << 8) | b
+}
+
+pub fn Reader.i16(mut r: Reader) -> i16 fails { Error } {
+    r.u16()?.to_i16()
+}
+
+pub fn Reader.i32(mut r: Reader) -> i32 fails { Error } {
+    let a = take(mut r)?.to_i32()
+    let b = take(mut r)?.to_i32()
+    let c = take(mut r)?.to_i32()
+    let d = take(mut r)?.to_i32()
+    (a << 24) | (b << 16) | (c << 8) | d
+}
+
+pub fn Reader.i64(mut r: Reader) -> i64 fails { Error } {
+    let hi = r.i32()?.to_i64()
+    let lo = r.i32()?.to_i64() & 0xFFFF_FFFF
+    (hi << 32) | lo
+}
+
+pub fn Reader.f32(mut r: Reader) -> f32 fails { Error } {
+    std.f32.from_bits(r.i32()?.to_u32())
+}
+
+pub fn Reader.f64(mut r: Reader) -> f64 fails { Error } {
+    std.f64.from_bits(r.i64()?.to_u64())
+}
+
+pub fn Reader.string(mut r: Reader) -> str fails { Error } {
+    let n = r.u16()?.to_u64()
+    let bytes = take_n(mut r, n)?
+    std.bytes.to_str(bytes) ?? ""
+}
+
+pub fn Reader.payload(mut r: Reader, ty: u8) -> Tag fails { Error } {
+    match ty {
+        TAG_END => Tag.End,
+        TAG_BYTE => Tag.Byte(r.i8()?),
+        TAG_SHORT => Tag.Short(r.i16()?),
+        TAG_INT => Tag.Int(r.i32()?),
+        TAG_LONG => Tag.Long(r.i64()?),
+        TAG_FLOAT => Tag.Float(r.f32()?),
+        TAG_DOUBLE => Tag.Double(r.f64()?),
+        TAG_BYTE_ARRAY => {
+            let n = r.i32()?
+            if n < 0 { fail bloodmca.Error.Bad { text: "negative NBT byte array length" } }
+            Tag.ByteArray(take_n(mut r, n.to_u64())?)
+        }
+        TAG_STRING => Tag.String(r.string()?),
+        TAG_LIST => {
+            let elem = r.u8()?
+            let n = r.i32()?
+            if n < 0 { fail bloodmca.Error.Bad { text: "negative NBT list length" } }
+            let items: Vec<Tag> = Vec.with_capacity<Tag>(n.to_u64())
+            let i: i32 = 0
+            while i < n {
+                items.push(r.payload(elem)?)
+                i += 1
+            }
+            Tag.List(items)
+        }
+        TAG_COMPOUND => Tag.Compound(r.compound()?),
+        TAG_INT_ARRAY => {
+            let n = r.i32()?
+            if n < 0 { fail bloodmca.Error.Bad { text: "negative NBT int array length" } }
+            let items: Vec<i32> = Vec.with_capacity<i32>(n.to_u64())
+            let i: i32 = 0
+            while i < n {
+                items.push(r.i32()?)
+                i += 1
+            }
+            Tag.IntArray(items)
+        }
+        TAG_LONG_ARRAY => {
+            let n = r.i32()?
+            if n < 0 { fail bloodmca.Error.Bad { text: "negative NBT long array length" } }
+            let items: Vec<i64> = Vec.with_capacity<i64>(n.to_u64())
+            let i: i32 = 0
+            while i < n {
+                items.push(r.i64()?)
+                i += 1
+            }
+            Tag.LongArray(items)
+        }
+        _ => fail bloodmca.Error.Bad { text: "unknown NBT tag type" },
+    }
+}
+
+pub fn Reader.compound(mut r: Reader) -> Compound fails { Error } {
+    let c = Compound.new()
+    while true {
+        let ty = r.u8()?
+        if ty == TAG_END { break }
+        let name = r.string()?
+        let tag = r.payload(ty)?
+        c.set(name, tag)
+    }
+    c
+}
+
+pub fn read_root(move data: Vec<u8>) -> Compound fails { Error } {
+    let r = Reader.new(move data)
+    let ty = r.u8()?
+    if ty != TAG_COMPOUND {
+        fail bloodmca.Error.Bad { text: "NBT root is not a compound" }
+    }
+    let _ = r.string()?
+    r.compound()?
+}
+
+// ---------------------------------------------------------------------------
+// Binary writer
+
+pub struct Writer {
+    pub data: Vec<u8>,
+}
+
+pub fn Writer.new() -> Writer {
+    Writer { data: [] }
+}
+
+priv fn put(mut w: Writer, b: u8) {
+    w.data.push(b)
+}
+
+priv fn put_u16(mut w: Writer, v: u16) {
+    put(mut w, (v >> 8).to_u8())
+    put(mut w, v.to_u8())
+}
+
+priv fn put_u32(mut w: Writer, v: u32) {
+    put(mut w, (v >> 24).to_u8())
+    put(mut w, (v >> 16).to_u8())
+    put(mut w, (v >> 8).to_u8())
+    put(mut w, v.to_u8())
+}
+
+priv fn put_u64(mut w: Writer, v: u64) {
+    put(mut w, (v >> 56).to_u8())
+    put(mut w, (v >> 48).to_u8())
+    put(mut w, (v >> 40).to_u8())
+    put(mut w, (v >> 32).to_u8())
+    put(mut w, (v >> 24).to_u8())
+    put(mut w, (v >> 16).to_u8())
+    put(mut w, (v >> 8).to_u8())
+    put(mut w, v.to_u8())
+}
+
+priv fn put_string(mut w: Writer, s: str) {
+    put_u16(mut w, s.len().to_u16())
+    let i: u64 = 0
+    while i < s.len() {
+        put(mut w, s.byte(i))
+        i += 1
+    }
+}
+
+priv fn put_payload(mut w: Writer, tag: Tag) {
+    match tag {
+        Tag.End => {}
+        Tag.Byte(v) => put(mut w, v.to_u8()),
+        Tag.Short(v) => put_u16(mut w, v.to_u16()),
+        Tag.Int(v) => put_u32(mut w, v.to_u32()),
+        Tag.Long(v) => put_u64(mut w, v.to_u64()),
+        Tag.Float(v) => put_u32(mut w, std.f32.to_bits(v)),
+        Tag.Double(v) => put_u64(mut w, std.f64.to_bits(v)),
+        Tag.ByteArray(v) => {
+            put_u32(mut w, v.len().to_u32())
+            for b in v { put(mut w, b) }
+        }
+        Tag.String(s) => put_string(mut w, s),
+        Tag.List(v) => {
+            let elem: u8 = if v.len() > 0 { v[0].id() } else { TAG_END }
+            put(mut w, elem)
+            put_u32(mut w, v.len().to_u32())
+            for t in v { put_payload(mut w, t) }
+        }
+        Tag.Compound(c) => {
+            for (k, t) in c.entries {
+                put(mut w, t.id())
+                put_string(mut w, k)
+                put_payload(mut w, t)
+            }
+            put(mut w, TAG_END)
+        }
+        Tag.IntArray(v) => {
+            put_u32(mut w, v.len().to_u32())
+            for x in v { put_u32(mut w, x.to_u32()) }
+        }
+        Tag.LongArray(v) => {
+            put_u32(mut w, v.len().to_u32())
+            for x in v { put_u64(mut w, x.to_u64()) }
+        }
+    }
+}
+
+pub fn path_segments(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in path.split(".") {
+        if part.len() > 0 { out.push(part.clone()) }
+    }
+    out
+}
+
+fn set_segments(mut c: Compound, segs: Vec<str>, value: Tag) -> bool {
+    if segs.len() == 0 { return false }
+    if segs.len() == 1 {
+        c.set(segs[0].clone(), value)
+        return true
+    }
+    match c.get(segs[0].clone()) {
+        .Some(Tag.Compound(child)) => {
+            let rest = segs.slice(1u64, segs.len())
+            if set_segments(mut child, rest, value) {
+                c.set(segs[0].clone(), Tag.Compound(child))
+                true
+            } else { false }
+        }
+        _ => false,
+    }
+}
+
+pub fn set_path(mut root: Compound, path: str, value: Tag) -> bool {
+    set_segments(mut root, path_segments(path), value)
+}
+
+pub fn write_root(c: Compound) -> Vec<u8> {
+    let w = Writer.new()
+    put(mut w, TAG_COMPOUND)
+    put_string(mut w, "")
+    put_payload(mut w, Tag.Compound(c.clone()))
+    w.data
+}
+
+pub fn write_tag(tag: Tag) -> Vec<u8> {
+    let w = Writer.new()
+    put_payload(mut w, tag)
+    w.data
+}
+
+test "nbt roundtrip" {
+    let c = Compound.new()
+    c.set("byte", Tag.Byte(-7))
+    c.set("short", Tag.Short(1234))
+    c.set("int", Tag.Int(123456))
+    c.set("long", Tag.Long(-1234567890123))
+    c.set("float", Tag.Float(1.5))
+    c.set("double", Tag.Double(-2.25))
+    c.set("text", Tag.String("minecraft:stone"))
+    c.set("bytes", Tag.ByteArray([1, 2, 3]))
+    c.set("ints", Tag.IntArray([4, 5, 6]))
+    c.set("longs", Tag.LongArray([7, 8]))
+    let l: Vec<Tag> = [Tag.Int(9), Tag.Int(10)]
+    c.set("list", Tag.List(l))
+    let inner = Compound.new()
+    inner.set("x", Tag.Int(42))
+    c.set("compound", Tag.Compound(inner))
+    let bytes = write_root(c)
+    let back = read_root(bytes)?
+    assert back.get("byte") is .Some(Tag.Byte(-7))
+    assert back.get("text") is .Some(Tag.String(s)) && s == "minecraft:stone"
+    assert back.get("ints") is .Some(Tag.IntArray(items)) && items[2] == 6
+    assert data_version(back) == 0
+}

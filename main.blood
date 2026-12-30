@@ -1,0 +1,215 @@
+namespace bloodmca
+
+pub const VERSION: str = "0.1.0"
+
+pub const HELP: str = "bloodmca — Minecraft region/chunk map editor
+
+Usage:
+  bloodmca info <world> [--dimension NAME]
+  bloodmca render <world> <out.png> [--dimension NAME]
+  bloodmca selection <world> <out.csv> [--dimension NAME]
+      [--region X,Z]... [--chunk X,Z]... [--selection FILE] [--filter QUERY]
+  bloodmca filter <world> <query> [--dimension NAME] [--out FILE]
+  bloodmca export-world <world> <out-dir> <selection.csv> [--dimension NAME]
+  bloodmca delete <world> <selection.csv> --yes [--dimension NAME]
+  bloodmca set <world> <selection.csv> <nbt.path> <type> <value> [--dimension NAME]
+  bloodmca overlay <world> <out.png> <type> <min> <max> [--dimension NAME]
+  bloodmca defrag <world> [--dimension NAME]
+  bloodmca tui <world> [--dimension NAME]
+  bloodmca version
+"
+
+priv struct Options {
+    pub args: Vec<str>,
+    pub dimension: str,
+    pub filter: str,
+    pub out: str,
+    pub selection: str,
+    pub yes: bool,
+    pub regions: Vec<Point2i>,
+    pub chunks: Vec<Point2i>,
+}
+
+priv fn parse_point(raw: str) -> Option<Point2i> {
+    let parts = raw.split(",")
+    if parts.len() != 2 { return .None }
+    let x = try { std.num.parse_i64(parts[0])? } catch { _ => return .None }
+    let z = try { std.num.parse_i64(parts[1])? } catch { _ => return .None }
+    .Some(Point2i.new(x.to_i32(), z.to_i32()))
+}
+
+priv fn parse_args(args: Vec<str>) -> Options {
+    let opt = Options {
+        args: [],
+        dimension: "",
+        filter: "",
+        out: "",
+        selection: "",
+        yes: false,
+        regions: [],
+        chunks: [],
+    }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--dimension" && i + 1 < args.len() {
+            i += 1
+            opt.dimension = args[i].clone()
+        } else if a == "--filter" && i + 1 < args.len() {
+            i += 1
+            opt.filter = args[i].clone()
+        } else if a == "--out" && i + 1 < args.len() {
+            i += 1
+            opt.out = args[i].clone()
+        } else if a == "--selection" && i + 1 < args.len() {
+            i += 1
+            opt.selection = args[i].clone()
+        } else if a == "--region" && i + 1 < args.len() {
+            i += 1
+            match parse_point(args[i].clone()) {
+                .Some(p) => opt.regions.push(p),
+                .None => {}
+            }
+        } else if a == "--chunk" && i + 1 < args.len() {
+            i += 1
+            match parse_point(args[i].clone()) {
+                .Some(p) => opt.chunks.push(p),
+                .None => {}
+            }
+        } else if a == "--yes" || a == "-y" {
+            opt.yes = true
+        } else {
+            opt.args.push(a)
+        }
+        i += 1
+    }
+    opt
+}
+
+priv fn build_selection(w: World, opt: Options) -> Selection needs { std.sys.Fs } fails { Error } {
+    let sel = Selection.new()
+    if opt.selection.len() > 0 {
+        let loaded = load_selection(opt.selection)?
+        sel.merge(loaded)
+    }
+    for r in opt.regions.clone() { let _ = sel.add_region(r.as_long()) }
+    for c in opt.chunks.clone() { sel.add_chunk(c) }
+    if opt.filter.len() > 0 {
+        apply_filter_to_selection(w.clone(), mut sel, opt.filter)?
+    }
+    sel
+}
+
+priv fn run(opt: Options) -> u8 needs { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    if opt.args.len() == 0 {
+        let _ = try { std.sys.Stdio.write_out(HELP)?; true } catch { _ => false }
+        return 2
+    }
+    let command = opt.args[0].clone()
+    if command == "version" || command == "--version" {
+        let _ = try { std.sys.Stdio.write_out("bloodmca ${VERSION}\n")?; true } catch { _ => false }
+        return 0
+    }
+    if command == "help" || command == "--help" || command == "-h" {
+        let _ = try { std.sys.Stdio.write_out(HELP)?; true } catch { _ => false }
+        return 0
+    }
+    let need_world = command == "info" || command == "render" || command == "selection" || command == "filter" || command == "export-world" || command == "delete" || command == "set" || command == "overlay" || command == "defrag" || command == "tui"
+    if !need_world { return usage_error("unknown command '${command}'") }
+    if opt.args.len() < 2 { return usage_error("${command} needs a world directory") }
+    let world_path = opt.args[1].clone()
+
+    let w = try {
+        open_world(world_path.clone(), opt.dimension.clone())?
+    } catch {
+        e => return fail_line(message(e))
+    }
+
+    if command == "info" {
+        try { info(w)? } catch { e => return fail_line(message(e)) }
+        return 0
+    }
+    if command == "render" {
+        if opt.args.len() < 3 { return usage_error("render needs an output PNG") }
+        try { render_world(w, opt.args[2].clone())? } catch { e => return fail_line(message(e)) }
+        return 0
+    }
+    if command == "defrag" {
+        try { defragment(w)? } catch { e => return fail_line(message(e)) }
+        return 0
+    }
+    if command == "set" {
+        if opt.args.len() < 6 { return usage_error("set needs a selection CSV, path, type and value") }
+        let sel = try { load_selection(opt.args[2].clone())? } catch { e => return fail_line(message(e)) }
+        let changed = try { set_chunk_field(w, sel, opt.args[3].clone(), opt.args[4].clone(), opt.args[5].clone())? } catch { e => return fail_line(message(e)) }
+        let _ = try { std.sys.Stdio.write_out("changed ${changed} chunk(s)\n")?; true } catch { _ => false }
+        return 0
+    }
+    if command == "overlay" {
+        if opt.args.len() < 6 { return usage_error("overlay needs an output PNG, type, min and max") }
+        let min = try { std.num.parse_i64(opt.args[4].clone())? } catch { _ => return fail_line("invalid overlay min") }
+        let max = try { std.num.parse_i64(opt.args[5].clone())? } catch { _ => return fail_line("invalid overlay max") }
+        try { render_overlay(w, opt.args[2].clone(), opt.args[3].clone(), min, max)? } catch { e => return fail_line(message(e)) }
+        return 0
+    }
+    if command == "filter" {
+        if opt.args.len() < 3 { return usage_error("filter needs a query") }
+        let sel = Selection.new()
+        try { apply_filter_to_selection(w, mut sel, opt.args[2].clone())? } catch { e => return fail_line(message(e)) }
+        let csv = sel.to_csv()
+        if opt.out.len() > 0 {
+            try { save_selection(opt.out.clone(), sel)? } catch { e => return fail_line(message(e)) }
+        } else {
+            let _ = try { std.sys.Stdio.write_out(csv)?; true } catch { _ => false }
+        }
+        return 0
+    }
+    if command == "selection" {
+        if opt.args.len() < 3 { return usage_error("selection needs an output CSV path") }
+        let sel = try { build_selection(w.clone(), opt.clone())? } catch { e => return fail_line(message(e)) }
+        try { save_selection(opt.args[2].clone(), sel)? } catch { e => return fail_line(message(e)) }
+        return 0
+    }
+    if command == "export-world" {
+        if opt.args.len() < 4 { return usage_error("export-world needs an output directory and selection CSV") }
+        let sel = try { load_selection(opt.args[3].clone())? } catch { e => return fail_line(message(e)) }
+        try { export_world(w, sel, opt.args[2].clone())? } catch { e => return fail_line(message(e)) }
+        return 0
+    }
+    if command == "delete" {
+        if opt.args.len() < 3 { return usage_error("delete needs a selection CSV") }
+        if !opt.yes { return fail_line("refusing to delete chunks without --yes") }
+        let sel = try { load_selection(opt.args[2].clone())? } catch { e => return fail_line(message(e)) }
+        try { delete_chunks(w, sel)? } catch { e => return fail_line(message(e)) }
+        return 0
+    }
+    if command == "tui" {
+        return run_tui(w, world_path)
+    }
+    0
+}
+
+priv fn fail_line(msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bloodmca: ${msg}")
+    1
+}
+
+priv fn usage_error(msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bloodmca: ${msg}\nTry: bloodmca --help")
+    2
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+        let raw = std.os.args()
+        let opt = parse_args(raw)
+        run(opt)
+    }
+}
+
+test "parse point" {
+    let p = parse_point("12,-34") ?? Point2i.new(0, 0)
+    assert p.x == 12
+    assert p.z == -34
+    assert parse_point("bad") is .None
+}

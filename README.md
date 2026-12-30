@@ -1,0 +1,76 @@
+# bloodmca
+
+A Minecraft region/chunk map editor rewritten in [Blood](https://blood-lang.org). It is a port of
+[mca-selector-rs](https://github.com/Coobyk/mca-selector-rs), which itself follows
+[MCA Selector](https://github.com/Querz/mca-selector).
+
+## Features
+
+- Detect modern and legacy Minecraft dimensions from a save folder.
+- Read Anvil `.mca` files (uncompressed, gzip, zlib, and LZ4 payloads).
+- Read and write binary NBT, and edit values by compound path.
+- Render region tiles with Xaero-style block colors, biome tints, water blending, and
+  north-west height shading.
+- Select chunks by region, chunk coordinate, CSV, or filter query.
+- Filter chunks by DataVersion, coordinates, status, palette, biome, structures, entities,
+  tile entities, timestamps, and more.
+- Export selected chunks as a standalone world (`region/*.mca` + `level.dat`).
+- Delete chunks and defragment regions, creating backups first.
+- Render a whole world to PNG, or render a metric overlay.
+- Interactive terminal map with selection, export, and delete flow.
+
+## Build
+
+Requires Blood 0.0.24 or newer and Clang 16+.
+
+```sh
+blood check
+blood test
+blood build bloodmca.main -o ./bloodmca
+```
+
+## Usage
+
+```sh
+./bloodmca info worlds/demo
+./bloodmca render worlds/demo map.png
+./bloodmca tui worlds/demo
+
+# Build a selection CSV
+./bloodmca selection worlds/demo sel.csv --chunk 0,0 --chunk 1,1
+./bloodmca selection worlds/demo sel.csv --region 0,0
+./bloodmca filter worlds/demo 'Status=full AND DataVersion >= 3000' --out filtered.csv
+
+# Export/delete/defragment
+./bloodmca export-world worlds/demo export/ sel.csv
+./bloodmca delete worlds/demo sel.csv --yes
+./bloodmca defrag worlds/demo
+
+# Edit NBT in selected chunks
+./bloodmca set worlds/demo sel.csv InhabitedTime long 0
+./bloodmca set worlds/demo sel.csv Level.Status string full
+
+# Render an overlay
+./bloodmca overlay worlds/demo overlay.png InhabitedTime 0 1000000
+```
+
+Every world command accepts `--dimension NAME` when a save contains more than one
+dimension. Run `./bloodmca --help` for the command list.
+
+### TUI keys
+
+`arrows`/`h j k l` move, `space` selects, `a` selects everything, `i` inverts,
+`c` clears, `e` exports the selection to `bloodmca-selection.csv`, `d` deletes
+after confirmation, `g` toggles the region grid, `+`/`-` changes movement step,
+`?` shows help, and `q` quits.
+
+## Differences from the original
+
+The original Rust application is a native GPUI desktop GUI. This port is terminal-first:
+it keeps the Anvil/NBT/render/selection/export domain model and exposes it through a
+scriptable CLI and TUI. See [PARITY.md](PARITY.md) for the full checklist and known gaps.
+
+## License
+
+MIT, same as the original. The Xaero-style block palette under
+`resources/mapping/` is carried forward from the upstream MIT repository.

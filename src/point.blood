@@ -1,0 +1,80 @@
+namespace bloodmca
+
+@derive(Copy, Eq, Hash)
+pub struct Point2i {
+    pub x: i32,
+    pub z: i32,
+}
+
+pub fn Point2i.new(x: i32, z: i32) -> Point2i {
+    Point2i { x: x, z: z }
+}
+
+pub fn Point2i.from_long(l: i64) -> Point2i {
+    Point2i { x: (l >> 32).to_i32(), z: l.to_i32() }
+}
+
+pub fn Point2i.from_chunk_index(i: i32) -> Point2i {
+    Point2i { x: i & 31, z: i >> 5 }
+}
+
+pub fn Point2i.as_long(p: Point2i) -> i64 {
+    (p.x.to_i64() << 32) | (p.z.to_i64() & 0xFFFF_FFFF)
+}
+
+pub fn Point2i.as_chunk_index(p: Point2i) -> u64 {
+    ((p.x & 31).to_u64()) + ((p.z & 31).to_u64()) * 32u64
+}
+
+pub fn Point2i.as_relative_chunk(p: Point2i) -> Point2i {
+    Point2i { x: p.x & 31, z: p.z & 31 }
+}
+
+pub fn Point2i.block_to_chunk(p: Point2i) -> Point2i {
+    Point2i { x: p.x >> 4, z: p.z >> 4 }
+}
+
+pub fn Point2i.block_to_region(p: Point2i) -> Point2i {
+    Point2i { x: p.x >> 9, z: p.z >> 9 }
+}
+
+pub fn Point2i.chunk_to_region(p: Point2i) -> Point2i {
+    Point2i { x: p.x >> 5, z: p.z >> 5 }
+}
+
+pub fn Point2i.chunk_to_block(p: Point2i) -> Point2i {
+    Point2i { x: p.x << 4, z: p.z << 4 }
+}
+
+pub fn Point2i.region_to_block(p: Point2i) -> Point2i {
+    Point2i { x: p.x << 9, z: p.z << 9 }
+}
+
+pub fn Point2i.region_to_chunk(p: Point2i) -> Point2i {
+    Point2i { x: p.x << 5, z: p.z << 5 }
+}
+
+pub fn Point2i.add(p: Point2i, x: i32, z: i32) -> Point2i {
+    Point2i { x: p.x + x, z: p.z + z }
+}
+
+pub fn Point2i.add_p(p: Point2i, q: Point2i) -> Point2i {
+    Point2i { x: p.x + q.x, z: p.z + q.z }
+}
+
+pub fn Point2i.sub(p: Point2i, q: Point2i) -> Point2i {
+    Point2i { x: p.x - q.x, z: p.z - q.z }
+}
+
+pub fn Point2i.to_chunk_block(p: Point2i) -> Point2i {
+    Point2i { x: p.x * 16, z: p.z * 16 }
+}
+
+test "point conversions" {
+    let c = Point2i.new(33, -1)
+    assert Point2i.chunk_to_region(c) == Point2i.new(1, -1)
+    assert Point2i.from_chunk_index(Point2i.as_chunk_index(Point2i.new(1, 2)).to_i32()) == Point2i.new(1, 2)
+    assert Point2i.chunk_to_block(Point2i.new(-1, 2)) == Point2i.new(-16, 32)
+    let l = Point2i.as_long(Point2i.new(-7, 12))
+    assert Point2i.from_long(l) == Point2i.new(-7, 12)
+}

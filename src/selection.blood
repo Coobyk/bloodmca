@@ -1,0 +1,538 @@
+namespace bloodmca
+
+pub struct ChunkSet {
+    pub words: Vec<u64>,
+    pub set_bits: u64,
+}
+
+pub fn ChunkSet.new() -> ChunkSet {
+    let words: Vec<u64> = Vec.with_capacity<u64>(16)
+    let i: u64 = 0
+    while i < 16 { words.push(0u64); i += 1 }
+    ChunkSet { words: words, set_bits: 0u64 }
+}
+
+pub fn ChunkSet.get(c: ChunkSet, i: u64) -> bool {
+    ((c.words[i >> 6] >> (i & 63)) & 1u64) == 1u64
+}
+
+pub fn ChunkSet.set(mut c: ChunkSet, i: u64) {
+    if !c.get(i) { c.set_bits += 1 }
+    c.words[i >> 6] |= 1u64 << (i & 63)
+}
+
+pub fn ChunkSet.clear(mut c: ChunkSet, i: u64) {
+    if c.get(i) { c.set_bits -= 1 }
+    c.words[i >> 6] &= u64.MAX ^ (1u64 << (i & 63))
+}
+
+pub fn ChunkSet.size(c: ChunkSet) -> u64 { c.set_bits }
+pub fn ChunkSet.is_empty(c: ChunkSet) -> bool { c.set_bits == 0 }
+
+pub fn ChunkSet.fill(mut c: ChunkSet) {
+    let i: u64 = 0
+    while i < 16 { c.words[i] = u64.MAX; i += 1 }
+    c.set_bits = 1024u64
+}
+
+pub fn ChunkSet.full() -> ChunkSet {
+    let c = ChunkSet.new()
+    c.fill()
+    c
+}
+
+pub fn ChunkSet.flip(c: ChunkSet) -> ChunkSet {
+    let out = ChunkSet.new()
+    let i: u64 = 0
+    while i < 16 { out.words[i] = u64.MAX ^ c.words[i]; i += 1 }
+    out.set_bits = 1024u64 - c.set_bits
+    out
+}
+
+pub fn ChunkSet.and(mut c: ChunkSet, o: ChunkSet) {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < 16 {
+        c.words[i] &= o.words[i]
+        n += c.words[i].popcount()
+        i += 1
+    }
+    c.set_bits = n
+}
+
+pub fn ChunkSet.and_not(mut c: ChunkSet, o: ChunkSet) {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < 16 {
+        c.words[i] &= u64.MAX ^ o.words[i]
+        n += c.words[i].popcount()
+        i += 1
+    }
+    c.set_bits = n
+}
+
+pub fn ChunkSet.or(mut c: ChunkSet, o: ChunkSet) {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < 16 {
+        c.words[i] |= o.words[i]
+        n += c.words[i].popcount()
+        i += 1
+    }
+    c.set_bits = n
+}
+
+pub fn ChunkSet.indices(c: ChunkSet) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < 1024 {
+        if c.get(i) { out.push(i) }
+        i += 1
+    }
+    out
+}
+
+pub struct Selection {
+    pub entries: Map<i64, Option<ChunkSet>>,
+    pub inverted: bool,
+}
+
+pub fn Selection.new() -> Selection {
+    Selection { entries: Map.new<i64, Option<ChunkSet>>(), inverted: false }
+}
+
+pub fn Selection.all() -> Selection {
+    Selection { entries: Map.new<i64, Option<ChunkSet>>(), inverted: true }
+}
+
+pub fn Selection.is_empty(s: Selection) -> bool {
+    !s.inverted && s.entries.len() == 0
+}
+
+pub fn Selection.count(s: Selection) -> u64 {
+    let total: u64 = 0
+    let keys = s.entries.keys_view()
+    for k in keys {
+        match s.entries.lookup(k) {
+            .Some(v) => match v {
+                .Some(cs) => { total += cs.size() }
+                .None => { total += 1024u64 }
+            }
+            .None => {}
+        }
+    }
+    total
+}
+
+pub fn Selection.is_chunk_selected(s: Selection, chunk: Point2i) -> bool {
+    let reg = chunk.chunk_to_region().as_long()
+    let idx = chunk.as_chunk_index()
+    match s.entries.lookup(reg) {
+        .Some(v) => {
+            match v {
+                .Some(cs) => cs.get(idx) != s.inverted,
+                .None => true != s.inverted,
+            }
+        }
+        .None => s.inverted,
+    }
+}
+
+pub fn Selection.is_region_selected(s: Selection, reg: i64) -> bool {
+    if s.inverted {
+        !s.entries.contains(reg)
+    } else {
+        match s.entries.lookup(reg) {
+            .Some(v) => v is .None,
+            .None => false,
+        }
+    }
+}
+
+pub fn Selection.is_any_chunk_in_region_selected(s: Selection, reg: i64) -> bool {
+    if s.inverted {
+        match s.entries.lookup(reg) {
+            .Some(v) => v is .Some(_),
+            .None => true,
+        }
+    } else {
+        s.entries.contains(reg)
+    }
+}
+
+pub fn Selection.selected_chunks(s: Selection, reg: Point2i) -> Option<ChunkSet> {
+    let key = reg.as_long()
+    if s.inverted {
+        match s.entries.lookup(key) {
+            .Some(v) => {
+                match v {
+                    .Some(cs) => .Some(cs.flip()),
+                    .None => .Some(ChunkSet.new()),
+                }
+            }
+            .None => .None,
+        }
+    } else {
+        match s.entries.lookup(key) {
+            .Some(v) => v,
+            .None => .Some(ChunkSet.new()),
+        }
+    }
+}
+
+pub fn Selection.add_chunk(mut s: Selection, chunk: Point2i) {
+    let reg = chunk.chunk_to_region().as_long()
+    let idx = chunk.as_chunk_index()
+    if s.inverted {
+        match s.entries.lookup(reg) {
+            .Some(v) => {
+                match v {
+                    .None => {
+                        let cs = ChunkSet.full()
+                        cs.clear(idx)
+                        let _ = s.entries.insert(reg, Option.Some(cs))
+                    }
+                    .Some(cs) => {
+                        cs.clear(idx)
+                        if cs.is_empty() { let _ = s.entries.remove(reg) }
+                        else { let _ = s.entries.insert(reg, Option.Some(cs)) }
+                    }
+                }
+            }
+            .None => {}
+        }
+    } else {
+        match s.entries.lookup(reg) {
+            .Some(v) => {
+                match v {
+                    .Some(cs) => {
+                        cs.set(idx)
+                        if cs.size() == 1024 { s.entries.insert(reg, Option.None) }
+                        else { s.entries.insert(reg, Option.Some(cs)) }
+                    }
+                    .None => {}
+                }
+            }
+            .None => {
+                let cs = ChunkSet.new()
+                cs.set(idx)
+                s.entries.insert(reg, Option.Some(cs))
+            }
+        }
+    }
+}
+
+pub fn Selection.remove_chunk(mut s: Selection, chunk: Point2i) {
+    let reg = chunk.chunk_to_region().as_long()
+    let idx = chunk.as_chunk_index()
+    if s.inverted {
+        match s.entries.lookup(reg) {
+            .Some(v) => {
+                match v {
+                    .None => {
+                        let cs = ChunkSet.new()
+                        cs.set(idx)
+                        s.entries.insert(reg, Option.Some(cs))
+                    }
+                    .Some(cs) => {
+                        cs.set(idx)
+                        if cs.size() == 1024 { let _ = s.entries.remove(reg) }
+                        else { let _ = s.entries.insert(reg, Option.Some(cs)) }
+                    }
+                }
+            }
+            .None => {
+                let cs = ChunkSet.new()
+                cs.set(idx)
+                s.entries.insert(reg, Option.Some(cs))
+            }
+        }
+    } else {
+        match s.entries.lookup(reg) {
+            .Some(v) => {
+                match v {
+                    .None => {
+                        let cs = ChunkSet.full()
+                        cs.clear(idx)
+                        let _ = s.entries.insert(reg, Option.Some(cs))
+                    }
+                    .Some(cs) => {
+                        cs.clear(idx)
+                        if cs.is_empty() { let _ = s.entries.remove(reg) }
+                        else { let _ = s.entries.insert(reg, Option.Some(cs)) }
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+}
+
+pub fn Selection.add_region(mut s: Selection, reg: i64) -> u64 {
+    if s.inverted {
+        match s.entries.remove(reg) {
+            .Some(v) => match v { .Some(cs) => cs.size(), .None => 1024u64 },
+            .None => 0u64,
+        }
+    } else {
+        match s.entries.lookup(reg) {
+            .Some(v) => match v { .None => 0u64, .Some(cs) => 1024u64 - cs.size() },
+            .None => { s.entries.insert(reg, Option.None); 1024u64 }
+        }
+    }
+}
+
+pub fn Selection.remove_region(mut s: Selection, reg: i64) -> u64 {
+    if s.inverted {
+        match s.entries.lookup(reg) {
+            .Some(v) => match v {
+                .None => 0u64,
+                .Some(cs) => {
+                    let n = 1024u64 - cs.size()
+                    s.entries.insert(reg, Option.None)
+                    n
+                }
+            },
+            .None => { s.entries.insert(reg, Option.None); 1024u64 }
+        }
+    } else {
+        match s.entries.remove(reg) {
+            .Some(v) => match v { .Some(cs) => cs.size(), .None => 1024u64 },
+            .None => 0u64,
+        }
+    }
+}
+
+pub fn Selection.set_region(mut s: Selection, reg: i64, chunks: Option<ChunkSet>) {
+    match chunks {
+        .None => { let _ = s.entries.insert(reg, Option.None) }
+        .Some(cs) => {
+            if cs.size() >= 1024 { let _ = s.entries.insert(reg, Option.None) }
+            else if cs.is_empty() { let _ = s.entries.remove(reg) }
+            else { let _ = s.entries.insert(reg, Option.Some(cs.clone())) }
+        }
+    }
+}
+
+pub fn Selection.clear(mut s: Selection) {
+    s.entries = Map.new<i64, Option<ChunkSet>>()
+    s.inverted = false
+}
+
+pub fn Selection.invert_all(mut s: Selection) {
+    let keys: Vec<i64> = []
+    for k in s.entries.keys_view() { keys.push(k) }
+    for k in keys {
+        match s.entries.lookup(k) {
+            .Some(v) => match v {
+                .None => { let _ = s.entries.remove(k) }
+                .Some(cs) => { let _ = s.entries.insert(k, Option.Some(cs.flip())) }
+            }
+            .None => {}
+        }
+    }
+}
+
+fn cs_add(a: Option<ChunkSet>, b: Option<ChunkSet>) -> Option<ChunkSet> {
+    match a {
+        .None => .None,
+        .Some(x) => match b {
+            .None => .None,
+            .Some(y) => {
+                let m = x.clone()
+                m.or(y)
+                if m.size() == 1024 { .None } else { .Some(m) }
+            }
+        }
+    }
+}
+
+fn cs_sub(a: Option<ChunkSet>, b: Option<ChunkSet>) -> ChunkSet {
+    match a {
+        .None => match b { .Some(y) => y.flip(), .None => ChunkSet.new() },
+        .Some(x) => match b {
+            .None => ChunkSet.new(),
+            .Some(y) => {
+                let m = x.clone()
+                m.and_not(y)
+                m
+            }
+        }
+    }
+}
+
+fn cs_union(a: Option<ChunkSet>, b: Option<ChunkSet>) -> Option<ChunkSet> {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => {
+                let m = x.clone()
+                m.and(y)
+                Option.Some(m)
+            }
+            .None => Option.Some(x.clone()),
+        },
+        .None => b.clone(),
+    }
+}
+
+pub fn Selection.merge(mut s: Selection, other: Selection) {
+    if !s.inverted && !other.inverted {
+        for r in other.entries.keys_view() {
+            let ov = other.entries.lookup(r) ?? Option.None
+            match s.entries.lookup(r) {
+                .Some(mine) => {
+                    let u = cs_add(mine, ov)
+                    match u {
+                        .Some(cs) => { let _ = s.entries.insert(r, Option.Some(cs)) }
+                        .None => { let _ = s.entries.insert(r, Option.None) }
+                    }
+                }
+                .None => { let _ = s.entries.insert(r, ov) }
+            }
+        }
+    } else if s.inverted && !other.inverted {
+        for r in other.entries.keys_view() {
+            let ov = other.entries.lookup(r) ?? Option.None
+            match s.entries.lookup(r) {
+                .Some(mine) => {
+                    let res = cs_sub(mine, ov)
+                    if res.is_empty() { let _ = s.entries.remove(r) }
+                    else { let _ = s.entries.insert(r, Option.Some(res)) }
+                }
+                .None => {}
+            }
+        }
+    } else if !s.inverted {
+        for r in other.entries.keys_view() {
+            let ov = other.entries.lookup(r) ?? Option.None
+            match s.entries.lookup(r) {
+                .Some(mine) => {
+                    let res = cs_sub(ov, mine)
+                    if res.is_empty() { let _ = s.entries.remove(r) }
+                    else { let _ = s.entries.insert(r, Option.Some(res)) }
+                }
+                .None => { let _ = s.entries.insert(r, ov) }
+            }
+        }
+        let keep: Vec<i64> = []
+        for k in s.entries.keys_view() {
+            if other.entries.contains(k) { keep.push(k) }
+        }
+        let kept = Map.new<i64, Option<ChunkSet>>()
+        for k in keep {
+            match s.entries.lookup(k) {
+                .Some(v) => { let _ = kept.insert(k, v) }
+                .None => {}
+            }
+        }
+        s.entries = kept
+        s.inverted = true
+    } else {
+        let keys: Vec<i64> = []
+        for k in s.entries.keys_view() { keys.push(k) }
+        for r in keys {
+            match other.entries.lookup(r) {
+                .None => { let _ = s.entries.remove(r) }
+                .Some(ov) => {
+                    match s.entries.lookup(r) {
+                        .Some(sv) => {
+                            let u = cs_union(sv, ov)
+                            match u {
+                                .Some(cs) => {
+                                    if cs.is_empty() { let _ = s.entries.remove(r) }
+                                    else { let _ = s.entries.insert(r, Option.Some(cs)) }
+                                }
+                                .None => { let _ = s.entries.insert(r, Option.None) }
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn Selection.to_csv(s: Selection) -> str {
+    let out = ""
+    if s.inverted { out.push("inverted\n") }
+    for rl in s.entries.keys_view() {
+        let reg = Point2i.from_long(rl)
+        match s.entries.lookup(rl) {
+            .Some(v) => match v {
+                .None => { out.push("${reg.x};${reg.z}\n") }
+                .Some(cs) => {
+                    for idx in cs.indices() {
+                        let c = Point2i.from_chunk_index(idx.to_i32()).add_p(reg.region_to_chunk())
+                        out.push("${reg.x};${reg.z};${c.x};${c.z}\n")
+                    }
+                }
+            },
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn Selection.from_csv(text: str) -> Selection fails { Error } {
+    let sel = Selection.new()
+    let num: u64 = 0
+    for line in text.lines() {
+        num += 1
+        if num == 1 && line == "inverted" {
+            sel.inverted = true
+            continue
+        }
+        if line.is_empty() { continue }
+        let e = line.split(";")
+        if e.len() != 2 && e.len() != 4 {
+            fail bloodmca.Error.Bad { text: "invalid coordinate format in line ${num}" }
+        }
+        let x = try { std.num.parse_i64(e[0])? } catch { _ => fail bloodmca.Error.Bad { text: "failed to read coordinates in line ${num}" } }
+        let z = try { std.num.parse_i64(e[1])? } catch { _ => fail bloodmca.Error.Bad { text: "failed to read coordinates in line ${num}" } }
+        let reg = Point2i.new(x.to_i32(), z.to_i32())
+        if e.len() == 4 {
+            let cx = try { std.num.parse_i64(e[2])? } catch { _ => fail bloodmca.Error.Bad { text: "failed to read coordinates in line ${num}" } }
+            let cz = try { std.num.parse_i64(e[3])? } catch { _ => fail bloodmca.Error.Bad { text: "failed to read coordinates in line ${num}" } }
+            let ch = Point2i.new(cx.to_i32(), cz.to_i32())
+            if ch.chunk_to_region() != reg {
+                fail bloodmca.Error.Bad { text: "chunk ${ch.x},${ch.z} is not in region ${reg.x},${reg.z} in line ${num}" }
+            }
+            sel.add_chunk(ch)
+        } else {
+            sel.add_region(reg.as_long())
+        }
+    }
+    sel
+}
+
+test "chunkset algebra" {
+    let a = ChunkSet.new()
+    a.set(0)
+    a.set(5)
+    let b = ChunkSet.new()
+    b.set(5)
+    b.set(7)
+    a.or(b)
+    assert a.size() == 3
+    assert a.get(7)
+    a.and_not(b)
+    assert a.size() == 1
+    assert a.get(0)
+    let f = ChunkSet.full()
+    assert f.size() == 1024
+    assert f.flip().size() == 0
+}
+
+test "selection csv roundtrip" {
+    let s = Selection.new()
+    s.add_region(Point2i.new(1, -2).as_long())
+    s.add_chunk(Point2i.new(32, 0))
+    let csv = s.to_csv()
+    let back = Selection.from_csv(csv)?
+    assert back.is_chunk_selected(Point2i.new(32, 0))
+    assert back.is_region_selected(Point2i.new(1, -2).as_long())
+    assert back.count() == 1025
+    back.invert_all()
+    assert !back.inverted
+}
