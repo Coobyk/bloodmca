@@ -1,192 +1,5 @@
 namespace bloodmca
 
-pub const MISSING_COLOR: u32 = 0x00FF_FFFF
-pub const BACKGROUND: u32 = 0xFF1E1E1E
-
-pub struct ColorTable {
-    pub colors: Map<str, u32>,
-    pub tints: Map<str, Vec<u32>>,
-    pub tint_kind: Map<str, u8>,
-}
-
-pub fn ColorTable.fallback() -> ColorTable {
-    let colors = Map.new<str, u32>()
-    let _ = colors.insert("minecraft:stone", 0x7C7C7C)
-    let _ = colors.insert("minecraft:dirt", 0x86603D)
-    let _ = colors.insert("minecraft:grass_block", 0x7FA34A)
-    let _ = colors.insert("minecraft:sand", 0xDBCF99)
-    let _ = colors.insert("minecraft:water", 0x3F76E4)
-    let _ = colors.insert("minecraft:oak_leaves", 0x4A7F31)
-    let _ = colors.insert("minecraft:bedrock", 0x565656)
-    let tints = Map.new<str, Vec<u32>>()
-    let ik = Map.new<str, u8>()
-    ColorTable { colors: colors, tints: tints, tint_kind: ik }
-}
-
-fn hex_digit(b: u8) -> Option<u32> {
-    if b >= 48 && b <= 57 { .Some((b - 48).to_u32()) }
-    else if b >= 65 && b <= 70 { .Some((b - 55).to_u32()) }
-    else if b >= 97 && b <= 102 { .Some((b - 87).to_u32()) }
-    else { .None }
-}
-
-fn parse_hex(s: str, fallback: u32) -> u32 {
-    let value: u32 = 0
-    let i: u64 = 0
-    while i < s.len() {
-        match hex_digit(s.byte(i)) {
-            .Some(d) => { value = (value << 4) | d }
-            .None => { return fallback }
-        }
-        i += 1
-    }
-    value
-}
-
-fn value_get(v: std.json.Value, key: str) -> Option<std.json.Value> {
-    match v {
-        std.json.Value.Object { keys, values } => {
-            let i: u64 = 0
-            while i < keys.len() {
-                if keys[i] == key { return .Some(values[i].clone()) }
-                i += 1
-            }
-            .None
-        }
-        _ => .None,
-    }
-}
-
-fn parse_color_value(v: std.json.Value) -> Option<u32> {
-    match v {
-        std.json.Value.Str { value } => .Some(parse_hex(value, MISSING_COLOR)),
-        std.json.Value.Object { keys, values } => {
-            let i: u64 = 0
-            while i < keys.len() {
-                if keys[i] == "color" || keys[i] == "default" {
-                    match values[i].clone() {
-                        std.json.Value.Str { value } => return .Some(parse_hex(value, MISSING_COLOR)),
-                        std.json.Value.Object { .. } => {
-                            match parse_color_value(values[i].clone()) {
-                                .Some(c) => return .Some(c),
-                                .None => {}
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                i += 1
-            }
-            .None
-        }
-        _ => .None,
-    }
-}
-
-fn tint_kind_of(name: str) -> u8 {
-    if name == "minecraft:water" || name == "minecraft:bubble_column" { 3 }
-    else if name.contains("leaves") || name == "minecraft:vine" { 2 }
-    else if name.contains("grass") || name == "minecraft:fern" || name == "minecraft:tall_grass" { 1 }
-    else { 0 }
-}
-
-fn parse_color_meta(v: std.json.Value) -> u8 {
-    match value_get(v, "tint") {
-        .Some(std.json.Value.Str { value }) => {
-            if value == "grass" { 1 }
-            else if value == "foliage" { 2 }
-            else if value == "water" { 3 }
-            else if value == "dry_foliage" { 4 }
-            else { 0 }
-        }
-        _ => 0,
-    }
-}
-
-pub fn ColorTable.load() -> ColorTable needs { std.sys.Fs, std.sys.Env } {
-    let path = std.sys.Env.var("BLOODMCA_COLORS") ?? "resources/mapping/java_xaero/colors.json"
-    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return ColorTable.fallback() }
-    let bytes = std.bytes.of_str(text)
-    let root: std.json.Value = try { std.json.decode_value_bytes(bytes, 64u64)? } catch { _ => return ColorTable.fallback() }
-    let colors = Map.new<str, u32>()
-    let tints = Map.new<str, Vec<u32>>()
-    let tint_kind = Map.new<str, u8>()
-    match value_get(root.clone(), "colors") {
-        .Some(std.json.Value.Object { keys, values }) => {
-        let i: u64 = 0
-        while i < keys.len() {
-            let name = keys[i].clone()
-            match parse_color_value(values[i].clone()) {
-                .Some(c) => { let _ = colors.insert(name, c) }
-                .None => {}
-            }
-            i += 1
-        }
-        }
-        _ => {}
-    }
-    match value_get(root.clone(), "tints") {
-        .Some(std.json.Value.Object { keys, values }) => {
-        let i: u64 = 0
-        while i < keys.len() {
-            match values[i].clone() {
-                std.json.Value.List { items } => {
-                    let cs: Vec<u32> = []
-                    let j: u64 = 0
-                    while j < items.len() {
-                        match items[j].clone() {
-                            std.json.Value.Str { value } => cs.push(parse_hex(value, 0u32)),
-                            _ => cs.push(0u32),
-                        }
-                        j += 1
-                    }
-                    let _ = tints.insert(keys[i].clone(), cs)
-                }
-                _ => {}
-            }
-            i += 1
-        }
-        }
-        _ => {}
-    }
-    match value_get(root.clone(), "xaero_meta") {
-        .Some(std.json.Value.Object { keys, values }) => {
-        let i: u64 = 0
-        while i < keys.len() {
-            let k = parse_color_meta(values[i].clone())
-            if k != 0 { let _ = tint_kind.insert(keys[i].clone(), k) }
-            i += 1
-        }
-        }
-        _ => {}
-    }
-    for name in colors.keys_view() {
-        if !tint_kind.contains(name) {
-            let k = tint_kind_of(name)
-            if k != 0 { let _ = tint_kind.insert(name.clone(), k) }
-        }
-    }
-    ColorTable { colors: colors, tints: tints, tint_kind: tint_kind }
-}
-
-fn clamp_channel(v: i32) -> u32 {
-    if v < 0 { 0u32 } else if v > 255 { 255u32 } else { v.to_u32() }
-}
-
-pub fn apply_tint(color: u32, tint: u32) -> u32 {
-    let r = ((tint >> 16 & 0xFF) * (color >> 16 & 0xFF)) >> 8
-    let g = ((tint >> 8 & 0xFF) * (color >> 8 & 0xFF)) >> 8
-    let b = ((tint & 0xFF) * (color & 0xFF)) >> 8
-    (color & 0xFF00_0000) | (r << 16) | (g << 8) | b
-}
-
-pub fn blend(a: u32, b: u32, ratio: f32) -> u32 {
-    let ir = ((a >> 16 & 0xFF).to_f32() * ratio + (b >> 16 & 0xFF).to_f32() * (1.0 - ratio)).to_i32()
-    let ig = ((a >> 8 & 0xFF).to_f32() * ratio + (b >> 8 & 0xFF).to_f32() * (1.0 - ratio)).to_i32()
-    let ib = ((a & 0xFF).to_f32() * ratio + (b & 0xFF).to_f32() * (1.0 - ratio)).to_i32()
-    0xFF00_0000 | (clamp_channel(ir) << 16) | (clamp_channel(ig) << 8) | clamp_channel(ib)
-}
-
 fn shade_color(argb: u32, shade: i32) -> u32 {
     let r = clamp_channel(((argb >> 16) & 0xFF).to_i32() + shade)
     let g = clamp_channel(((argb >> 8) & 0xFF).to_i32() + shade)
@@ -194,39 +7,6 @@ fn shade_color(argb: u32, shade: i32) -> u32 {
     (argb & 0xFF00_0000) | (r << 16) | (g << 8) | b
 }
 
-fn normalize_name(name: str) -> str {
-    if name == "" || name.contains(":") { name.clone() } else { "minecraft:${name}" }
-}
-
-pub fn is_air_name(name: str) -> bool {
-    let n = normalize_name(name)
-    n == "minecraft:air" || n == "minecraft:cave_air" || n == "minecraft:void_air"
-}
-
-pub fn is_transparent(name: str) -> bool {
-    let n = normalize_name(name)
-    is_air_name(n.clone()) || n == "minecraft:barrier" || n == "minecraft:light" || n == "minecraft:structure_void"
-}
-
-pub fn is_water(name: str) -> bool {
-    let n = normalize_name(name)
-    n == "minecraft:water" || n == "minecraft:bubble_column"
-}
-
-pub fn ColorTable.color(t: ColorTable, name: str, biome: str) -> u32 {
-    let n = normalize_name(name)
-    let base: u32 = t.colors.lookup(n.clone()) ?? 0x7C7C7C
-    let kind: u8 = t.tint_kind.lookup(n.clone()) ?? 0u8
-    if kind == 0 { return 0xFF00_0000 | base }
-    let fallback: Vec<u32> = [0x91BD59u32, 0x77AB2Fu32, 0x3F76E4u32, 0xA38046u32]
-    let tint_arr: Vec<u32> = t.tints.lookup(biome) ?? t.tints.lookup("minecraft:plains") ?? fallback
-    let idx: u64 = if kind == 1 { 0u64 } else if kind == 2 { 1u64 } else if kind == 3 { 2u64 } else { 3u64 }
-    let tint: u32 = if idx < tint_arr.len() { tint_arr[idx] } else { 0xFFFFFFu32 }
-    0xFF00_0000 | apply_tint(base, tint)
-}
-
-// ---------------------------------------------------------------------------
-// Chunk section decoding
 
 fn tag_compound(c: Compound, key: str) -> Option<Compound> {
     match c.get(key) {
@@ -261,9 +41,36 @@ fn palette_entry_name(tag: Tag) -> str {
     }
 }
 
+pub struct PaletteBlock {
+    pub name: str,
+    pub state: str,
+    pub xstate: str,
+}
+
+fn empty_block() -> PaletteBlock {
+    PaletteBlock { name: "".clone(), state: "".clone(), xstate: "".clone() }
+}
+
+fn palette_entry_block(tag: Tag, states: Map<str, Map<str, u64>>, xstates: Map<str, Map<str, u64>>) -> PaletteBlock {
+    let name = palette_entry_name(tag.clone())
+    let state = "".clone()
+    let xstate = "".clone()
+    match tag {
+        Tag.Compound(c) => match c.get("Properties") {
+            .Some(Tag.Compound(props)) => {
+                state = state_key(states, Option.Some(props.clone()))
+                xstate = state_key(xstates, Option.Some(props))
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+    PaletteBlock { name: name, state: state, xstate: xstate }
+}
+
 struct SectionData {
     pub y: i32,
-    pub blocks: Vec<str>,
+    pub blocks: Vec<PaletteBlock>,
 }
 
 priv fn packed_bits(data: Vec<i64>) -> u64 {
@@ -297,18 +104,18 @@ fn read_packed(data: Vec<i64>, spanning: bool, bits: u64, index: u64) -> u64 {
     }
 }
 
-fn decode_section(section: Compound, dv: i32) -> SectionData {
+fn decode_section(section: Compound, dv: i32, states: Map<str, Map<str, u64>>, xstates: Map<str, Map<str, u64>>) -> SectionData {
     let y = match section.get("Y") {
         .Some(t) => t.as_i32() ?? 0,
         .None => 0,
     }
-    let blocks: Vec<str> = Vec.with_capacity<str>(4096)
-    let pal: Vec<str> = []
+    let blocks: Vec<PaletteBlock> = Vec.with_capacity<PaletteBlock>(4096)
+    let pal: Vec<PaletteBlock> = []
     let data_long: Vec<i64> = []
     match tag_compound(section.clone(), "block_states") {
         .Some(bs) => {
             match tag_list(bs.clone(), "palette") {
-                .Some(p) => { for t in p { pal.push(palette_entry_name(t)) } }
+                .Some(p) => { for t in p { pal.push(palette_entry_block(t.clone(), states, xstates)) } }
                 .None => {}
             }
             match bs.get("data") {
@@ -320,7 +127,7 @@ fn decode_section(section: Compound, dv: i32) -> SectionData {
     }
     if pal.len() == 0 {
         match tag_list(section.clone(), "Palette") {
-            .Some(p) => { for t in p { pal.push(palette_entry_name(t)) } }
+            .Some(p) => { for t in p { pal.push(palette_entry_block(t.clone(), states, xstates)) } }
             .None => {}
         }
         match section.get("BlockStates") {
@@ -330,7 +137,7 @@ fn decode_section(section: Compound, dv: i32) -> SectionData {
     }
     if pal.len() == 0 {
         match tag_list(section.clone(), "palette") {
-            .Some(p) => { for t in p { pal.push(palette_entry_name(t)) } }
+            .Some(p) => { for t in p { pal.push(palette_entry_block(t.clone(), states, xstates)) } }
             .None => {}
         }
         match section.get("data") {
@@ -340,7 +147,7 @@ fn decode_section(section: Compound, dv: i32) -> SectionData {
     }
     if pal.len() == 0 {
         let i: u64 = 0
-        while i < 4096 { blocks.push("".clone()); i += 1 }
+        while i < 4096 { blocks.push(empty_block()); i += 1 }
         return SectionData { y: y, blocks: blocks }
     }
     if data_long.len() == 0 {
@@ -355,59 +162,58 @@ fn decode_section(section: Compound, dv: i32) -> SectionData {
     while i < 4096 {
         let idx = read_packed(data_long.clone(), spanning, bits, i)
         if idx < pal.len() { blocks.push(pal[idx].clone()) }
-        else { blocks.push("".clone()) }
+        else { blocks.push(empty_block()) }
         i += 1
     }
     SectionData { y: y, blocks: blocks }
 }
 
+fn biome_from_palette(pal: Vec<Tag>) -> str {
+    if pal.len() == 0 { return "".clone() }
+    match pal[0].clone() {
+        Tag.Compound(c) => palette_entry_name(Tag.Compound(c)),
+        Tag.String(s) => s.clone(),
+        Tag.Int(v) => "$v",
+        _ => palette_entry_name(pal[0].clone()),
+    }
+}
+
 fn chunk_biome(root: Compound, dv: i32) -> str {
     let data: Compound = if dv >= 2844 { root.clone() } else { level_from_root(root) ?? Compound.new() }
-    match tag_list(data.clone(), "sections") {
-        .Some(sections) => {
-            for s in sections {
-                match s.as_compound() {
-                    .Some(sec) => {
-                        match tag_compound(sec.clone(), "biomes") {
-                            .Some(biomes) => {
-                                match tag_list(biomes, "palette") {
-                                    .Some(pal) => {
-                                        if pal.len() > 0 { return palette_entry_name(pal[0].clone()) }
-                                    }
-                                    .None => {}
-                                }
+    let sections = tag_list(data.clone(), "sections") ?? tag_list(data.clone(), "Sections") ?? []
+    for s in sections.clone() {
+        match s.as_compound() {
+            .Some(sec) => {
+                match sec.get("biomes") {
+                    .Some(Tag.Compound(biomes)) => {
+                        match tag_list(biomes, "palette") {
+                            .Some(pal) => {
+                                let b = biome_from_palette(pal)
+                                if b != "" { return b }
                             }
                             .None => {}
                         }
                     }
-                    .None => {}
+                    .Some(Tag.LongArray(v)) => {
+                        if v.len() > 0 { return "${v[0]}" }
+                    }
+                    .Some(Tag.IntArray(v)) => {
+                        if v.len() > 0 { return "${v[0]}" }
+                    }
+                    .Some(Tag.ByteArray(v)) => {
+                        if v.len() > 0 { return "${v[0]}" }
+                    }
+                    _ => {}
                 }
             }
+            .None => {}
         }
-        .None => {}
     }
-    match tag_list(data, "Sections") {
-        .Some(sections) => {
-            for s in sections {
-                match s.as_compound() {
-                    .Some(sec) => {
-                        match tag_compound(sec.clone(), "biomes") {
-                            .Some(biomes) => {
-                                match tag_list(biomes, "palette") {
-                                    .Some(pal) => {
-                                        if pal.len() > 0 { return palette_entry_name(pal[0].clone()) }
-                                    }
-                                    .None => {}
-                                }
-                            }
-                            .None => {}
-                        }
-                    }
-                    .None => {}
-                }
-            }
-        }
-        .None => {}
+    match data.get("Biomes") {
+        .Some(Tag.IntArray(v)) => { if v.len() > 0 { return "${v[0]}" } }
+        .Some(Tag.ByteArray(v)) => { if v.len() > 0 { return "${v[0]}" } }
+        .Some(Tag.LongArray(v)) => { if v.len() > 0 { return "${v[0]}" } }
+        _ => {}
     }
     "minecraft:plains".clone()
 }
@@ -416,15 +222,15 @@ fn level_from_root_opt(root: Compound) -> Option<Compound> {
     level_from_root(root)
 }
 
-fn decode_columns(root: Compound, dv: i32, render_height: i32) -> (Vec<str>, Vec<i32>, Vec<u64>) {
+fn decode_columns(root: Compound, dv: i32, render_height: i32, cfg: ColorConfig, hm: HeightmapConfig, colors: ColorTable) -> (Vec<PaletteBlock>, Vec<i32>, Vec<u64>) {
     let data: Compound = if dv >= 2844 { root.clone() } else { level_from_root_opt(root) ?? Compound.new() }
     let sections: Vec<Tag> = tag_list(data, "sections") ?? tag_list(data, "Sections") ?? []
-    let top: Vec<str> = []
+    let top: Vec<PaletteBlock> = []
     let heights: Vec<i32> = []
     let waters: Vec<u64> = []
     let i: u64 = 0
     while i < 256 {
-        top.push("".clone())
+        top.push(empty_block())
         heights.push(-100000i32)
         waters.push(0u64)
         i += 1
@@ -432,18 +238,20 @@ fn decode_columns(root: Compound, dv: i32, render_height: i32) -> (Vec<str>, Vec
     for s in sections {
         match s.as_compound() {
             .Some(sec) => {
-                let decoded = decode_section(sec, dv)
+                let decoded = decode_section(sec, dv, cfg.states, colors.xaero.states)
                 let base_y = decoded.y * 16
                 let j: u64 = 0
                 while j < 4096 {
                     let x = j & 15
                     let z = (j >> 4) & 15
                     let y = base_y + (j >> 8).to_i32()
-                    let name = decoded.blocks[j].clone()
+                    let block = decoded.blocks[j].clone()
+                    let name = block.name.clone()
                     let col = z * 16 + x
-                    if !is_transparent(name) && y <= render_height && y > heights[col] {
+                    let surface = if hm.sets.contains("world_surface") { hm.is_world_surface(name.clone()) } else { !is_transparent(name.clone()) }
+                    if surface && y <= render_height && y > heights[col] {
                         heights[col] = y
-                        top[col] = name.clone()
+                        top[col] = block.clone()
                     }
                     if is_water(name) { waters[col] += 1 }
                     j += 1
@@ -470,9 +278,13 @@ pub fn RenderSettings.default() -> RenderSettings {
     RenderSettings { render_height: 319, shade: true, shade_water: true, shade_altitude: true }
 }
 
-pub fn render_region(chunk_data: Vec<Option<Chunk>>, colors: ColorTable, settings: RenderSettings) -> Vec<u32> {
+pub fn render_region(chunk_data: Vec<Option<Chunk>>, colors: ColorTable, settings: RenderSettings) -> Vec<u32> needs { std.sys.Fs } {
     let pixels: Vec<u32> = Vec.filled<u32>(512u64 * 512u64, BACKGROUND)
     let heights: Vec<i32> = Vec.filled<i32>(512u64 * 512u64, -100000i32)
+    let version_configs: Vec<ColorConfig> = []
+    let version_index: Map<i32, u64> = Map.new<i32, u64>()
+    let heightmaps: Vec<HeightmapConfig> = []
+    let height_index: Map<i32, u64> = Map.new<i32, u64>()
     let idx: u64 = 0
     while idx < 1024 {
         match chunk_data[idx] {
@@ -483,7 +295,25 @@ pub fn render_region(chunk_data: Vec<Option<Chunk>>, colors: ColorTable, setting
                         .Some(root) => {
                             let dv = data_version(root.clone())
                             let biome = chunk_biome(root.clone(), dv)
-                            let (top, hts, waters) = decode_columns(root, dv, settings.render_height)
+                            let cfg_i: u64 = match version_index.lookup(dv) {
+                                .Some(i) => i,
+                                .None => {
+                                    version_configs.push(ColorConfig.for_version(dv))
+                                    let i = version_configs.len() - 1u64
+                                    let _ = version_index.insert(dv, i)
+                                    i
+                                }
+                            }
+                            let hm_i: u64 = match height_index.lookup(dv) {
+                                .Some(i) => i,
+                                .None => {
+                                    heightmaps.push(HeightmapConfig.for_version(dv))
+                                    let i = heightmaps.len() - 1u64
+                                    let _ = height_index.insert(dv, i)
+                                    i
+                                }
+                            }
+                            let (top, hts, waters) = decode_columns(root, dv, settings.render_height, version_configs[cfg_i], heightmaps[hm_i], colors)
                             let rel = Point2i.from_chunk_index(idx.to_i32())
                             let base_x = rel.x.to_u64() * 16u64
                             let base_y = rel.z.to_u64() * 16u64
@@ -492,10 +322,10 @@ pub fn render_region(chunk_data: Vec<Option<Chunk>>, colors: ColorTable, setting
                                 let x: u64 = 0
                                 while x < 16 {
                                     let col = z * 16 + x
-                                    let name = top[col].clone()
+                                    let block = top[col].clone()
+                                    let name = block.name.clone()
                                     if name != "" {
-                                        let c0 = colors.color(name.clone(), biome.clone())
-                                        let c = c0
+                                        let c = colors.resolve(version_configs[cfg_i], name.clone(), block.state.clone(), block.xstate.clone(), biome.clone())
                                         let c_final = if settings.shade_water && waters[col] > 0 {
                                             let depth = waters[col]
                                             let ratio = if depth > 12 { 0.72f32 } else { 0.35f32 + depth.to_f32() * 0.03f32 }
@@ -543,12 +373,12 @@ pub fn render_region(chunk_data: Vec<Option<Chunk>>, colors: ColorTable, setting
     pixels
 }
 
-pub fn render_region_from_bytes(region_bytes: Vec<u8>, colors: ColorTable, settings: RenderSettings) -> Vec<u32> fails { Error } {
+pub fn render_region_from_bytes(region_bytes: Vec<u8>, colors: ColorTable, settings: RenderSettings) -> Vec<u32> needs { std.sys.Fs } fails { Error } {
     let reg = Region.from_bytes(Point2i.new(0, 0), region_bytes)?
     render_region(reg.chunks, colors, settings)
 }
 
-test "color table fallback" {
+test "render color fallback" {
     let t = ColorTable.fallback()
     assert t.color("minecraft:stone", "minecraft:plains") == 0xFF7C7C7C
     assert t.color("minecraft:water", "minecraft:plains") != 0
@@ -556,10 +386,12 @@ test "color table fallback" {
 }
 
 test "render empty region" {
-    let r = Region.empty(Point2i.new(0, 0))
-    let img = render_region(r.chunks, ColorTable.fallback(), RenderSettings.default())
-    assert img.len() == 512u64 * 512u64
-    assert img[0] == BACKGROUND
+    provide { std.sys.Host } {
+        let r = Region.empty(Point2i.new(0, 0))
+        let img = render_region(r.chunks, ColorTable.fallback(), RenderSettings.default())
+        assert img.len() == 512u64 * 512u64
+        assert img[0] == BACKGROUND
+    }
 }
 
 

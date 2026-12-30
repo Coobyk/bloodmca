@@ -75,7 +75,7 @@ pub fn scan_regions(region_dir: str) -> Vec<Point2i> needs { std.sys.Fs } {
 pub fn read_region(region_dir: str, location: Point2i) -> Region needs { std.sys.Fs } fails { Error } {
     let path = std.path.join(region_dir, mca_file_name(location))
     let data = try { std.sys.Fs.read(path)? } catch { _ => return Region.empty(location) }
-    Region.from_bytes(location, data)?
+    Region.from_bytes_with_sidecars(location, data, region_dir)?
 }
 
 pub fn write_region(region_dir: str, reg: Region) needs { std.sys.Fs } fails { Error } {
@@ -88,12 +88,22 @@ pub fn backup_stamp() -> u64 needs { std.sys.Clock } {
     std.sys.Clock.now() / 1_000_000_000u64
 }
 
+pub fn format_backup_stamp(stamp: u64) -> str {
+    let ts = std.time.Timestamp { ns: stamp.to_i64() * 1_000_000_000i64 }
+    std.time.format_civil(std.time.utc(ts), "%Y%m%d-%H%M%S")
+}
+
+pub fn backup_stamp_now() -> str needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    std.time.format_civil(std.time.utc(ts), "%Y%m%d-%H%M%S")
+}
+
 pub fn backup_region(region_dir: str, location: Point2i, stamp: u64) -> bool needs { std.sys.Fs } {
     let path = std.path.join(region_dir, mca_file_name(location))
     let exists = try { std.sys.Fs.exists(path)? } catch { _ => false }
     if !exists { return false }
     let dim = try { std.path.parent(region_dir)? } catch { _ => return false }
-    let dir = std.path.join(dim, "mca-selector-backups/${stamp}")
+    let dir = std.path.join(dim, "mca-selector-backups/${format_backup_stamp(stamp)}")
     let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
     let to = std.path.join(dir, mca_file_name(location))
     let _ = try { std.sys.Fs.copy_file(path, to)?; true } catch { _ => false }
@@ -118,5 +128,66 @@ test "detect dimension" {
         let dims = detect_dimensions(world)
         assert dims.len() == 1
         assert scan_regions(reg_dir).len() == 1
+    }
+}
+
+test "backup stamp formatting" {
+    assert format_backup_stamp(0u64) == "19700101-000000"
+    assert format_backup_stamp(1700000000u64) == "20231114-221320"
+}
+
+test "backup uses date directory" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodmca-backup")?
+        defer dir.close()?
+        let world = std.path.join(dir.path(), "world")
+        let reg_dir = std.path.join(world, "region")
+        std.sys.Fs.make_dir_all(reg_dir)?
+        let loc = Point2i.new(0, 0)
+        let bytes = Region.to_bytes(Region.empty(loc))?
+        std.sys.Fs.write(std.path.join(reg_dir, "r.0.0.mca"), bytes)?
+        assert backup_region(reg_dir, loc, 0u64)
+        let dst = std.path.join(world, "mca-selector-backups/19700101-000000/r.0.0.mca")
+        assert std.sys.Fs.exists(dst)?
+    }
+}
+
+test "external mcc sidecar" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodmca-mcc")?
+        defer dir.close()?
+        let reg_dir = std.path.join(dir.path(), "region")
+        std.sys.Fs.make_dir_all(reg_dir)?
+        let loc = Point2i.new(0, 0)
+        let root = Compound.new()
+        root.set("DataVersion", Tag.Int(3465))
+        let nbt = write_root(root)
+        let payload = compress(.Lz4, nbt)?
+        let bytes: Vec<u8> = Vec.filled<u8>(HEADER_SIZE, 0u8)
+        bytes[0] = 0u8
+        bytes[1] = 0u8
+        bytes[2] = 2u8
+        bytes[3] = 1u8
+        bytes[4099] = 9u8
+        bytes.push(0u8)
+        bytes.push(0u8)
+        bytes.push(0u8)
+        bytes.push(1u8)
+        bytes.push(0x84u8)
+        std.sys.Fs.write(std.path.join(reg_dir, "r.0.0.mca"), bytes)?
+        std.sys.Fs.write(std.path.join(reg_dir, "c.0.0.mcc"), payload)?
+        let reg = read_region(reg_dir, loc)?
+        assert reg.count() == 1
+        let ch: Chunk = Region.chunk(reg, 0) ?? Chunk {
+            location: loc,
+            timestamp: 0u32,
+            compression: Compression.None,
+            data: [],
+            compressed: [],
+            dirty: false,
+        }
+        assert ch.compression == Compression.Lz4Ext
+        let parsed = read_root(ch.data)?
+        assert data_version(parsed) == 3465
     }
 }

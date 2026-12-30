@@ -1,0 +1,84 @@
+namespace bloodmca
+
+pub struct UpdateInfo {
+    pub current: str,
+    pub latest: str,
+    pub url: str,
+}
+
+fn strip_v(s: str) -> str {
+    if s.starts_with("v") || s.starts_with("V") { s[1u64..s.len()].clone() } else { s.clone() }
+}
+
+fn version_parts(s: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let base = strip_v(s)
+    let core = if base.contains("-") { base.split("-")[0].clone() } else { base.clone() }
+    for part in core.split(".") {
+        out.push(try { std.num.parse_u64(part)? } catch { _ => 0u64 })
+    }
+    out
+}
+
+pub fn is_newer(current: str, latest: str) -> bool {
+    let a = version_parts(current)
+    let b = version_parts(latest)
+    let n = if a.len() > b.len() { a.len() } else { b.len() }
+    let i: u64 = 0
+    while i < n {
+        let x = if i < a.len() { a[i] } else { 0u64 }
+        let y = if i < b.len() { b[i] } else { 0u64 }
+        if y > x { return true }
+        if y < x { return false }
+        i += 1
+    }
+    false
+}
+
+pub fn check_update(current: str, latest_tag: str, url: str) -> Option<UpdateInfo> {
+    if is_newer(current, latest_tag) {
+        .Some(UpdateInfo { current: current.clone(), latest: latest_tag.clone(), url: url.clone() })
+    } else { .None }
+}
+
+fn json_get_string(v: std.json.Value, key: str) -> Option<str> {
+    match v {
+        std.json.Value.Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                if keys[i] == key {
+                    match values[i].clone() {
+                        std.json.Value.Str { value } => return .Some(value)
+                        _ => return .None,
+                    }
+                }
+                i += 1
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+pub fn check_release_json(current: str, json: str) -> Option<UpdateInfo> {
+    let bytes = std.bytes.of_str(json)
+    let root: std.json.Value = try { std.json.decode_value_bytes(bytes, 64u64)? } catch { _ => return .None }
+    let tag = match json_get_string(root.clone(), "tag_name") {
+        .Some(t) => t,
+        .None => return .None,
+    }
+    let url = json_get_string(root, "html_url") ?? ""
+    check_update(current, tag, url)
+}
+
+test "updater version comparison" {
+    assert is_newer("0.2.0", "0.3.0")
+    assert is_newer("v0.2.0", "v0.2.1")
+    assert !is_newer("0.3.0", "0.2.9")
+    assert !is_newer("0.2.0", "0.2.0")
+    let json = "{\"tag_name\":\"v0.3.0\",\"html_url\":\"https://example.invalid/release\"}"
+    let info = check_release_json("0.2.0", json) ?? UpdateInfo { current: "", latest: "", url: "" }
+    assert info.latest == "v0.3.0"
+    assert info.url == "https://example.invalid/release"
+    assert check_release_json("0.3.0", json) is .None
+}

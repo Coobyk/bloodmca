@@ -11,21 +11,28 @@ Usage:
       [--region X,Z]... [--chunk X,Z]... [--selection FILE] [--filter QUERY]
   bloodmca filter <world> <query> [--dimension NAME] [--out FILE]
   bloodmca export-world <world> <out-dir> <selection.csv> [--dimension NAME]
+  bloodmca import <src-world> <dst-world> <selection.csv>
+      [--source-dimension NAME] [--dest-dimension NAME] [--overwrite]
   bloodmca delete <world> <selection.csv> --yes [--dimension NAME]
   bloodmca set <world> <selection.csv> <nbt.path> <type> <value> [--dimension NAME]
   bloodmca overlay <world> <out.png> <type> <min> <max> [--dimension NAME]
   bloodmca defrag <world> [--dimension NAME]
   bloodmca tui <world> [--dimension NAME]
+  bloodmca languages
+  bloodmca update-check <release.json>
   bloodmca version
 "
 
 priv struct Options {
     pub args: Vec<str>,
     pub dimension: str,
+    pub source_dimension: str,
+    pub dest_dimension: str,
     pub filter: str,
     pub out: str,
     pub selection: str,
     pub yes: bool,
+    pub overwrite: bool,
     pub regions: Vec<Point2i>,
     pub chunks: Vec<Point2i>,
 }
@@ -42,10 +49,13 @@ priv fn parse_args(args: Vec<str>) -> Options {
     let opt = Options {
         args: [],
         dimension: "",
+        source_dimension: "",
+        dest_dimension: "",
         filter: "",
         out: "",
         selection: "",
         yes: false,
+        overwrite: false,
         regions: [],
         chunks: [],
     }
@@ -55,6 +65,14 @@ priv fn parse_args(args: Vec<str>) -> Options {
         if a == "--dimension" && i + 1 < args.len() {
             i += 1
             opt.dimension = args[i].clone()
+        } else if a == "--source-dimension" && i + 1 < args.len() {
+            i += 1
+            opt.source_dimension = args[i].clone()
+        } else if a == "--dest-dimension" && i + 1 < args.len() {
+            i += 1
+            opt.dest_dimension = args[i].clone()
+        } else if a == "--overwrite" {
+            opt.overwrite = true
         } else if a == "--filter" && i + 1 < args.len() {
             i += 1
             opt.filter = args[i].clone()
@@ -112,6 +130,35 @@ priv fn run(opt: Options) -> u8 needs { std.sys.Host, terminal.HostSys, std.os.L
     }
     if command == "help" || command == "--help" || command == "-h" {
         let _ = try { std.sys.Stdio.write_out(HELP)?; true } catch { _ => false }
+        return 0
+    }
+    if command == "languages" {
+        let langs = available_languages()
+        let _ = try { std.sys.Stdio.write_out("${std.text.join(langs, "\n")}\n")?; true } catch { _ => false }
+        return 0
+    }
+    if command == "update-check" {
+        if opt.args.len() < 2 { return usage_error("update-check needs a release JSON file") }
+        let json = try { std.sys.Fs.read_text(opt.args[1].clone())? } catch { _ => return fail_line("could not read release JSON") }
+        match check_release_json(VERSION, json) {
+            .Some(u) => {
+                let _ = try { std.sys.Stdio.write_out("update available: ${u.latest}\n${u.url}\n")?; true } catch { _ => false }
+            }
+            .None => {
+                let _ = try { std.sys.Stdio.write_out("bloodmca ${VERSION} is up to date\n")?; true } catch { _ => false }
+            }
+        }
+        return 0
+    }
+    if command == "import" {
+        if opt.args.len() < 4 { return usage_error("import needs source world, destination world, and selection CSV") }
+        let sdim = if opt.source_dimension.len() > 0 { opt.source_dimension.clone() } else { opt.dimension.clone() }
+        let ddim = if opt.dest_dimension.len() > 0 { opt.dest_dimension.clone() } else { opt.dimension.clone() }
+        let src = try { open_world(opt.args[1].clone(), sdim)? } catch { e => return fail_line(message(e)) }
+        let dst = try { open_world(opt.args[2].clone(), ddim)? } catch { e => return fail_line(message(e)) }
+        let sel = try { load_selection(opt.args[3].clone())? } catch { e => return fail_line(message(e)) }
+        let report = try { import_chunks(src, dst, sel, opt.overwrite)? } catch { e => return fail_line(message(e)) }
+        let _ = try { std.sys.Stdio.write_out("imported ${report.imported} chunk(s), skipped ${report.skipped}, wrote ${report.regions_written} region file(s)\n")?; true } catch { _ => false }
         return 0
     }
     let need_world = command == "info" || command == "render" || command == "selection" || command == "filter" || command == "export-world" || command == "delete" || command == "set" || command == "overlay" || command == "defrag" || command == "tui"

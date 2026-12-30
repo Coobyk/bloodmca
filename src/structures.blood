@@ -1,0 +1,461 @@
+namespace bloodmca
+
+// Port of version.mapping.registry.StructureRegistry plus the structure
+// start/box extractors from chunk.rs (ChunkFilter.parseStructureStarts and
+// RegionMCAFile.getStructures).
+
+pub struct StructureData {
+    pub name: str,
+    pub display: str,
+    pub icon: str,
+    pub alts: Vec<str>,
+    pub max_scale: f32,
+}
+
+pub struct StructureRegistry {
+    /// canonical `minecraft:name` -> StructureData
+    pub icons: Map<str, StructureData>,
+    /// (display name, canonical `minecraft:name`), sorted by display
+    pub display_names: Vec<(str, str)>,
+    /// canonical, bare and alias names accepted by structure filters
+    pub valid: Map<str, bool>,
+}
+
+fn json_string(v: std.json.Value) -> str {
+    match v {
+        std.json.Value.Str { value } => value.clone(),
+        _ => "".clone(),
+    }
+}
+
+fn json_string_list(move v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    match v {
+        std.json.Value.List { items } => {
+            let i: u64 = 0
+            while i < items.len() {
+                match items[i].clone() {
+                    std.json.Value.Str { value } => out.push(value),
+                    _ => {}
+                }
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn json_f32(v: std.json.Value) -> Option<f32> {
+    match v {
+        std.json.Value.Number { value } => {
+            try { Option.Some(std.num.parse_f64(value.text)?.to_f32()) } catch { _ => Option.None }
+        }
+        _ => .None,
+    }
+}
+
+pub fn StructureRegistry.empty() -> StructureRegistry {
+    StructureRegistry {
+        icons: Map.new<str, StructureData>(),
+        display_names: [],
+        valid: Map.new<str, bool>(),
+    }
+}
+
+pub fn structures_load(path: str) -> StructureRegistry needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return StructureRegistry.empty() }
+    let root: std.json.Value = try { std.json.decode_value_bytes(std.bytes.of_str(text), 64u64)? } catch { _ => return StructureRegistry.empty() }
+    let reg = StructureRegistry.empty()
+    match root {
+        std.json.Value.List { items } => {
+            let i: u64 = 0
+            while i < items.len() {
+                match items[i].clone() {
+                    std.json.Value.Object { .. } => {
+                        let item = items[i].clone()
+                        let name = match json_get(item.clone(), "name") { .Some(v) => json_string(v), .None => "".clone() }
+                        if name != "" {
+                            let display = match json_get(item.clone(), "display") { .Some(v) => json_string(v), .None => name.clone() }
+                            let icon = match json_get(item.clone(), "icon") { .Some(v) => json_string(v), .None => "".clone() }
+                            let alts: Vec<str> = []
+                            match json_get(item.clone(), "alt") { .Some(v) => { for a in json_string_list(move v.clone()) { alts.push(a.clone()) } }, .None => {} }
+                            match json_get(item.clone(), "allNames") { .Some(v) => { for a in json_string_list(move v.clone()) { alts.push(a.clone()) } }, .None => {} }
+                            let max_scale = match json_get(item.clone(), "max_scale") {
+                                .Some(v) => json_f32(v) ?? 0.0f32,
+                                .None => 0.0f32,
+                            }
+                            let canon = "minecraft:${name}"
+                            let data = StructureData { name: name.clone(), display: display.clone(), icon: icon, alts: alts.clone(), max_scale: max_scale }
+                            let _ = reg.icons.insert(canon.clone(), data)
+                            let _ = reg.display_names.push((display, canon.clone()))
+                            let _ = reg.valid.insert(canon.clone(), true)
+                            let _ = reg.valid.insert(name.clone(), true)
+                            for a in alts {
+                                let upper = false
+                                for c in a.chars() {
+                                    if c >= 65u32 && c <= 90u32 { upper = true }
+                                }
+                                if upper {
+                                    let _ = reg.valid.insert(a.clone(), true)
+                                } else {
+                                    let _ = reg.valid.insert("minecraft:${a}", true)
+                                    let _ = reg.valid.insert(a.clone(), true)
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    // insertion sort by display name (case-sensitive approximation of
+    // lower-case ordering in the Rust registry)
+    let n = reg.display_names.len()
+    let i: u64 = 1
+    while i < n {
+        let cur = reg.display_names[i].clone()
+        let j = i
+        while j > 0 && std.text.cmp(reg.display_names[j - 1u64].0.clone(), cur.0.clone()) == .Greater {
+            reg.display_names[j] = reg.display_names[j - 1u64].clone()
+            j -= 1
+        }
+        reg.display_names[j] = cur
+        i += 1
+    }
+    reg
+}
+
+pub fn structures() -> StructureRegistry needs { std.sys.Fs } {
+    structures_load("resources/mapping/registry/structures.json")
+}
+
+pub fn StructureRegistry.icon(reg: StructureRegistry, name: str) -> Option<StructureData> {
+    let canon = if name.starts_with("minecraft:") { name.clone() } else { "minecraft:${name}" }
+    reg.icons.lookup(canon)
+}
+
+pub fn StructureRegistry.is_valid(reg: StructureRegistry, name: str) -> bool {
+    reg.valid.contains(name.clone())
+}
+
+// ---------------------------------------------------------------------------
+// Structure start / bounding-box extraction (chunk.rs)
+
+fn structure_id(c: Compound) -> Option<str> {
+    match c.get("id") {
+        .Some(Tag.String(s)) => .Some(s),
+        _ => .None,
+    }
+}
+
+fn strip_minecraft(name: str) -> str {
+    if name.starts_with("minecraft:") { name[10..].clone() } else { name.clone() }
+}
+
+fn legacy_container(data: Compound) -> Compound {
+    match data.get("Level") {
+        .Some(t) => match t.as_compound() {
+            .Some(c) => return c,
+            .None => {}
+        },
+        .None => {}
+    }
+    match data.get("region") {
+        .Some(t) => match t.as_compound() {
+            .Some(c) => return c,
+            .None => {}
+        },
+        .None => {}
+    }
+    data.clone()
+}
+
+fn structure_push_unique(mut names: Vec<str>, name: str) {
+    if !names.contains(name.clone()) { names.push(name.clone()) }
+}
+
+/// Upstream `ChunkFilter.parseStructureStarts`, both layouts merged:
+/// modern root `structures.starts` keys, and legacy
+/// `Level.Structures.Starts.<i>.id` for compounds with size > 1.
+pub fn structure_starts(data: Compound) -> Vec<str> {
+    let names: Vec<str> = []
+    match data.get("structures") {
+        .Some(t) => match t.as_compound() {
+            .Some(st) => match st.get("starts") {
+                .Some(t2) => match t2.as_compound() {
+                    .Some(starts) => {
+                        let i: u64 = 0
+                        while i < starts.entries.len() {
+                            let name = starts.entries[i].0.clone()
+                            if starts.entries[i].1.as_compound().is_some() {
+                                structure_push_unique(mut names, name.clone())
+                            }
+                            i += 1
+                        }
+                    }
+                    .None => {}
+                },
+                .None => {}
+            },
+            .None => {}
+        },
+        .None => {}
+    }
+    let level = legacy_container(data)
+    match level.get("Structures") {
+        .Some(t) => match t.as_compound() {
+            .Some(st) => match st.get("Starts") {
+                .Some(t2) => match t2.as_compound() {
+                    .Some(starts) => {
+                        let i: u64 = 0
+                        while i < starts.entries.len() {
+                            match starts.entries[i].1.clone().as_compound() {
+                                .Some(c) => {
+                                    if c.len() > 1u64 {
+                                        match structure_id(c) {
+                                            .Some(id) => structure_push_unique(mut names, strip_minecraft(id)),
+                                            .None => {}
+                                        }
+                                    }
+                                }
+                                .None => {}
+                            }
+                            i += 1
+                        }
+                    }
+                    .None => {}
+                },
+                .None => {}
+            },
+            .None => {}
+        },
+        .None => {}
+    }
+    names
+}
+
+fn bounding_box(c: Compound) -> Option<[i32; 6]> {
+    match c.get("BB") {
+        .Some(Tag.IntArray(a)) => {
+            if a.len() == 6u64 {
+                .Some([a[0], a[1], a[2], a[3], a[4], a[5]])
+            } else {
+                .None
+            }
+        }
+        _ => .None,
+    }
+}
+
+/// Structure starts with bounding boxes (absolute block coordinates):
+/// modern `structures.starts.<id>.BB` and legacy
+/// `Level.Structures.Starts.<i>.{id,BB}`.
+pub fn structure_boxes(data: Compound) -> Vec<(str, [i32; 6])> {
+    let out: Vec<(str, [i32; 6])> = []
+    match data.get("structures") {
+        .Some(t) => match t.as_compound() {
+            .Some(st) => match st.get("starts") {
+                .Some(t2) => match t2.as_compound() {
+                    .Some(starts) => {
+                        let i: u64 = 0
+                        while i < starts.entries.len() {
+                            let name = strip_minecraft(starts.entries[i].0.clone())
+                            match starts.entries[i].1.clone().as_compound() {
+                                .Some(c) => match bounding_box(c) {
+                                    .Some(b) => out.push((name, b)),
+                                    .None => {}
+                                },
+                                .None => {}
+                            }
+                            i += 1
+                        }
+                    }
+                    .None => {}
+                },
+                .None => {}
+            },
+            .None => {}
+        },
+        .None => {}
+    }
+    let level = legacy_container(data)
+    match level.get("Structures") {
+        .Some(t) => match t.as_compound() {
+            .Some(st) => match st.get("Starts") {
+                .Some(t2) => match t2.as_compound() {
+                    .Some(starts) => {
+                        let i: u64 = 0
+                        while i < starts.entries.len() {
+                            match starts.entries[i].1.clone().as_compound() {
+                                .Some(c) => {
+                                    if c.len() > 1u64 {
+                                        let id = structure_id(c)
+                                        match (id, bounding_box(c.clone())) {
+                                            (.Some(raw), .Some(b)) => {
+                                                let name = strip_minecraft(raw)
+                                                let exists = false
+                                                for pair in out.clone() {
+                                                    if pair.0 == name { exists = true }
+                                                }
+                                                if !exists { out.push((name, b)) }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                                .None => {}
+                            }
+                            i += 1
+                        }
+                    }
+                    .None => {}
+                },
+                .None => {}
+            },
+            .None => {}
+        },
+        .None => {}
+    }
+    out
+}
+
+/// RegionMCAFile.getStructures: chunk -> structure names. Chunk keys are
+/// the absolute chunk coordinate packed as Point2i.as_long.
+pub fn region_structure_starts(reg: Region) -> Map<i64, Vec<str>> {
+    let out = Map.new<i64, Vec<str>>()
+    let i: u64 = 0
+    while i < reg.chunks.len() {
+        match reg.chunks[i] {
+            .Some(ch) => {
+                if ch.data.len() > 0 {
+                    let root_opt: Option<Compound> = try { Option.Some(read_root(ch.data.clone())?) } catch { _ => Option.None }
+                    match root_opt {
+                        .Some(root) => {
+                            let owned = root.clone()
+                            let names = structure_starts(owned)
+                            if names.len() > 0 {
+                                let abs = Point2i.from_chunk_index(i.to_i32()).add_p(reg.location.region_to_chunk())
+                                let _ = out.insert(Point2i.as_long(abs), names)
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn region_structure_boxes(reg: Region) -> Vec<(str, [i32; 6])> {
+    let out: Vec<(str, [i32; 6])> = []
+    let i: u64 = 0
+    while i < reg.chunks.len() {
+        match reg.chunks[i] {
+            .Some(ch) => {
+                if ch.data.len() > 0 {
+                    let root_opt: Option<Compound> = try { Option.Some(read_root(ch.data.clone())?) } catch { _ => Option.None }
+                    match root_opt {
+                        .Some(root) => {
+                            let owned = root.clone()
+                            for b in structure_boxes(owned) { out.push(b.clone()) }
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+
+test "structure registry loads" {
+    provide { std.sys.Host } {
+        let reg = structures()
+        assert reg.icons.len() > 10u64
+        assert reg.is_valid("minecraft:igloo")
+        assert reg.is_valid("igloo")
+        assert reg.is_valid("Igloo")
+        assert reg.is_valid("minecraft:buried_treasure")
+        match reg.icon("igloo") {
+            .Some(sd) => {
+                assert sd.display == "Igloo"
+                assert sd.icon == "snowball"
+            }
+            .None => assert false
+        }
+        match reg.icon("buried_treasure") {
+            .Some(sd) => assert sd.max_scale == 5.5f32
+            .None => assert false
+        }
+    }
+}
+
+fn modern_structure_compound() -> Compound {
+    let starts = Compound.new()
+    let igloo = Compound.new()
+    let bb = Tag.IntArray([1i32, 2i32, 3i32, 11i32, 12i32, 13i32])
+    igloo.set("BB", bb)
+    starts.set("igloo", Tag.Compound(igloo))
+    let mine = Compound.new()
+    let bb2 = Tag.IntArray([20i32, 30i32, 40i32, 50i32, 60i32, 70i32])
+    mine.set("BB", bb2)
+    starts.set("minecraft:village_taiga", Tag.Compound(mine))
+    let structures = Compound.new()
+    structures.set("starts", Tag.Compound(starts))
+    let root = Compound.new()
+    root.set("structures", Tag.Compound(structures))
+    root
+}
+
+test "modern structure starts and boxes" {
+    let root = modern_structure_compound()
+    let names = structure_starts(root.clone())
+    assert names.len() == 2u64
+    assert names.contains("igloo")
+    assert names.contains("minecraft:village_taiga")
+    let boxes = structure_boxes(root)
+    assert boxes.len() == 2u64
+    assert boxes[0].0 == "igloo"
+    assert boxes[0].1[0] == 1i32
+    assert boxes[0].1[5] == 13i32
+    assert boxes[1].0 == "village_taiga"
+}
+
+test "legacy structure starts and boxes" {
+    let starts = Compound.new()
+    let st = Compound.new()
+    st.set("id", Tag.String("minecraft:swamp_hut"))
+    st.set("BB", Tag.IntArray([-8i32, 60i32, 4i32, 12i32, 70i32, 20i32]))
+    st.set("ChunkX", Tag.Int(0))
+    starts.set("0", Tag.Compound(st))
+    let structures = Compound.new()
+    structures.set("Starts", Tag.Compound(starts))
+    let level = Compound.new()
+    level.set("Structures", Tag.Compound(structures))
+    let root = Compound.new()
+    root.set("Level", Tag.Compound(level))
+    let names = structure_starts(root.clone())
+    assert names.len() == 1u64
+    assert names[0] == "swamp_hut"
+    let boxes = structure_boxes(root)
+    assert boxes.len() == 1u64
+    assert boxes[0].0 == "swamp_hut"
+    assert boxes[0].1[0] == -8i32
+}
+
+test "empty structure data" {
+    let root = Compound.new()
+    assert structure_starts(root.clone()).len() == 0u64
+    assert structure_boxes(root).len() == 0u64
+}

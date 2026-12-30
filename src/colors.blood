@@ -1,0 +1,783 @@
+namespace bloodmca
+
+// Port of version.mapping color/heightmap configs: per-DataVersion
+// color tables, block-state bitsets, biome tints, the shared color
+// properties, and the heightmap block predicates.
+
+pub const MISSING_COLOR: u32 = 0x00FF_FFFF
+pub const BACKGROUND: u32 = 0xFF1E1E1E
+
+// ColorConfig "properties" bits (colors.rs).
+pub const TINT_GRASS: u8 = 0b0000_0010
+pub const TINT_FOLIAGE: u8 = 0b0000_0100
+pub const TINT_WATER: u8 = 0b0000_1000
+pub const TINT_DRY_FOLIAGE: u8 = 0b1000_0000
+
+// DataVersion boundaries used by the mapping tables (chunk.rs).
+pub const DV_17W47A: i32 = 1451
+pub const DV_18W19A: i32 = 1484
+pub const DV_18W43A: i32 = 1901
+pub const DV_19W34A: i32 = 2200
+pub const DV_20W06A: i32 = 2504
+pub const DV_20W45A: i32 = 2681
+pub const DV_21W37A: i32 = 2834
+pub const DV_22W11A: i32 = 3080
+pub const DV_23W12A: i32 = 3207
+pub const DV_24W18A: i32 = 3940
+pub const DV_25W32A: i32 = 4536
+pub const DV_26_1_S1: i32 = 4764
+pub const DV_26_2_S1: i32 = 4883
+pub const DV_26_3_S1: i32 = 4998
+pub const DV_26_3_S4: i32 = 5003
+
+@derive(Copy)
+pub struct BlockColor {
+    pub color: u32,
+    pub properties: u8,
+}
+
+pub struct StateColors {
+    pub single: BlockColor,
+    pub states: Map<str, BlockColor>,
+}
+
+pub struct ColorConfig {
+    pub states: Map<str, Map<str, u64>>,
+    pub colors: Map<str, StateColors>,
+    pub tints: Map<str, Vec<u32>>,
+    pub heuristic_tints: bool,
+}
+
+pub struct ColorProperties {
+    pub air: Map<str, bool>,
+    pub transparent: Map<str, bool>,
+    pub water: Map<str, bool>,
+    pub foliage: Map<str, bool>,
+}
+
+pub struct ColorTable {
+    pub xaero: ColorConfig,
+    pub props: ColorProperties,
+    pub biome_id_by_name: Map<str, i64>,
+    pub biome_name_by_id: Map<i64, str>,
+}
+
+// ---------------------------------------------------------------------------
+// JSON helpers
+
+pub fn json_get(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v {
+        std.json.Value.Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                if keys[i] == key { return .Some(values[i].clone()) }
+                i += 1
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+fn json_u64_number(v: std.json.Value) -> Option<u64> {
+    match v {
+        std.json.Value.Number { value } => {
+            try { Option.Some(std.num.parse_u64(value.text)?) } catch { _ => Option.None }
+        }
+        _ => .None,
+    }
+}
+
+fn json_f64_number(v: std.json.Value) -> Option<f64> {
+    match v {
+        std.json.Value.Number { value } => {
+            try { Option.Some(std.num.parse_f64(value.text)?) } catch { _ => Option.None }
+        }
+        _ => .None,
+    }
+}
+
+fn parse_hex(s: str, fallback: u32) -> u32 {
+    let value: u32 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let d: u32 = if b >= 48 && b <= 57 { (b - 48).to_u32() }
+            else if b >= 65 && b <= 70 { (b - 55).to_u32() }
+            else if b >= 97 && b <= 102 { (b - 87).to_u32() }
+            else { return fallback }
+        value = (value << 4) | d
+        i += 1
+    }
+    value
+}
+
+pub fn clamp_channel(v: i32) -> u32 {
+    if v < 0 { 0u32 } else if v > 255 { 255u32 } else { v.to_u32() }
+}
+
+pub fn apply_tint(color: u32, tint: u32) -> u32 {
+    let r = ((tint >> 16 & 0xFF) * (color >> 16 & 0xFF)) >> 8
+    let g = ((tint >> 8 & 0xFF) * (color >> 8 & 0xFF)) >> 8
+    let b = ((tint & 0xFF) * (color & 0xFF)) >> 8
+    (color & 0xFF00_0000) | (r << 16) | (g << 8) | b
+}
+
+pub fn blend(a: u32, b: u32, ratio: f32) -> u32 {
+    let ir = ((a >> 16 & 0xFF).to_f32() * ratio + (b >> 16 & 0xFF).to_f32() * (1.0 - ratio)).to_i32()
+    let ig = ((a >> 8 & 0xFF).to_f32() * ratio + (b >> 8 & 0xFF).to_f32() * (1.0 - ratio)).to_i32()
+    let ib = ((a & 0xFF).to_f32() * ratio + (b & 0xFF).to_f32() * (1.0 - ratio)).to_i32()
+    0xFF00_0000 | (clamp_channel(ir) << 16) | (clamp_channel(ig) << 8) | clamp_channel(ib)
+}
+
+fn normalize_name(name: str) -> str {
+    if name == "" || name.contains(":") { name.clone() } else { "minecraft:${name}" }
+}
+
+// ---------------------------------------------------------------------------
+// Color config parsing
+
+fn parse_block_color(v: std.json.Value) -> BlockColor {
+    match v {
+        std.json.Value.Str { value } => BlockColor { color: parse_hex(value, MISSING_COLOR), properties: 0u8 },
+        std.json.Value.Object { .. } => {
+            let color: u32 = match json_get(v.clone(), "color") {
+                .Some(std.json.Value.Str { value }) => parse_hex(value, MISSING_COLOR),
+                .Some(inner) => parse_block_color(inner).color,
+                .None => MISSING_COLOR,
+            }
+            let properties: u8 = match json_get(v, "properties") {
+                .Some(n) => match json_u64_number(n) {
+                    .Some(x) => x.to_u8(),
+                    .None => 0u8,
+                }
+                .None => 0u8,
+            }
+            BlockColor { color: color, properties: properties }
+        }
+        _ => BlockColor { color: MISSING_COLOR, properties: 0u8 },
+    }
+}
+
+fn parse_state_colors(v: std.json.Value) -> StateColors {
+    let single = match json_get(v.clone(), "default") {
+        .Some(d) => parse_block_color(d),
+        .None => parse_block_color(v.clone()),
+    }
+    let states = Map.new<str, BlockColor>()
+    match json_get(v, "states") {
+        .Some(std.json.Value.Object { keys, values }) => {
+            let i: u64 = 0
+            while i < keys.len() {
+                let _ = states.insert(keys[i].clone(), parse_block_color(values[i].clone()))
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    StateColors { single: single, states: states }
+}
+
+fn parse_block_states(v: std.json.Value) -> Map<str, Map<str, u64>> {
+    let out = Map.new<str, Map<str, u64>>()
+    match v {
+        std.json.Value.Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                let inner = Map.new<str, u64>()
+                match values[i].clone() {
+                    std.json.Value.Object { keys: vkeys, values: vvalues } => {
+                        let j: u64 = 0
+                        while j < vkeys.len() {
+                            match json_u64_number(vvalues[j].clone()) {
+                                .Some(bit) => { let _ = inner.insert(vkeys[j].clone(), bit) }
+                                .None => {}
+                            }
+                            j += 1
+                        }
+                    }
+                    _ => {}
+                }
+                let _ = out.insert(keys[i].clone(), inner)
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn parse_tints(v: std.json.Value) -> Map<str, Vec<u32>> {
+    let out = Map.new<str, Vec<u32>>()
+    match v {
+        std.json.Value.Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                let ts: Vec<u32> = []
+                match values[i].clone() {
+                    std.json.Value.List { items } => {
+                        let j: u64 = 0
+                        while j < items.len() {
+                            match items[j].clone() {
+                                std.json.Value.Str { value } => ts.push(parse_hex(value, 0u32)),
+                                _ => ts.push(0u32),
+                            }
+                            j += 1
+                        }
+                    }
+                    _ => {}
+                }
+                while ts.len() < 4 { ts.push(0u32) }
+                let _ = out.insert(keys[i].clone(), ts)
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn ColorConfig.empty(heuristic: bool) -> ColorConfig {
+    ColorConfig {
+        states: Map.new<str, Map<str, u64>>(),
+        colors: Map.new<str, StateColors>(),
+        tints: Map.new<str, Vec<u32>>(),
+        heuristic_tints: heuristic,
+    }
+}
+
+pub fn ColorConfig.load_path(path: str, heuristic: bool) -> ColorConfig needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return ColorConfig.empty(heuristic) }
+    let bytes = std.bytes.of_str(text)
+    let root: std.json.Value = try { std.json.decode_value_bytes(bytes, 64u64)? } catch { _ => return ColorConfig.empty(heuristic) }
+    let cfg = ColorConfig.empty(heuristic)
+    match json_get(root.clone(), "states") {
+        .Some(v) => cfg.states = parse_block_states(v),
+        .None => {}
+    }
+    match json_get(root.clone(), "colors") {
+        .Some(std.json.Value.Object { keys, values }) => {
+            let i: u64 = 0
+            while i < keys.len() {
+                let _ = cfg.colors.insert(keys[i].clone(), parse_state_colors(values[i].clone()))
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    match json_get(root.clone(), "tints") {
+        .Some(v) => cfg.tints = parse_tints(v),
+        .None => {}
+    }
+    cfg
+}
+
+pub fn color_config_path(dv: i32) -> str {
+    if dv >= DV_26_3_S1 { "resources/mapping/java_26/colors_26.3-snapshot-1.json".clone() }
+    else if dv >= DV_26_2_S1 { "resources/mapping/java_26/colors_26.2-snapshot-1.json".clone() }
+    else if dv >= DV_26_1_S1 { "resources/mapping/java_26/colors_26.1-snapshot-1.json".clone() }
+    else if dv >= DV_25W32A { "resources/mapping/java_1_21/colors_25w32a.json".clone() }
+    else if dv >= DV_24W18A { "resources/mapping/java_1_21/colors_24w18a.json".clone() }
+    else if dv >= DV_23W12A { "resources/mapping/java_1_20/colors_23w12a.json".clone() }
+    else if dv >= DV_22W11A { "resources/mapping/java_1_19/colors_22w11a.json".clone() }
+    else if dv >= DV_21W37A { "resources/mapping/java_1_18/colors_21w37a.json".clone() }
+    else if dv >= DV_20W45A { "resources/mapping/java_1_17/colors_20w45a.json".clone() }
+    else if dv >= DV_20W06A { "resources/mapping/java_1_16/colors_20w06a.json".clone() }
+    else if dv >= DV_19W34A { "resources/mapping/java_1_15/colors_19w34a.json".clone() }
+    else if dv >= DV_18W43A { "resources/mapping/java_1_14/colors_18w43a.json".clone() }
+    else if dv >= DV_17W47A { "resources/mapping/java_1_13/colors_17w47a.json".clone() }
+    else { "".clone() }
+}
+
+pub fn ColorConfig.for_version(dv: i32) -> ColorConfig needs { std.sys.Fs } {
+    let path = color_config_path(dv)
+    if path == "" { return ColorConfig.empty(false) }
+    ColorConfig.load_path(path, false)
+}
+
+fn tint_kind_from_props(properties: u8) -> u8 {
+    if (properties & TINT_GRASS) != 0 { 1u8 }
+    else if (properties & TINT_FOLIAGE) != 0 { 2u8 }
+    else if (properties & TINT_WATER) != 0 { 3u8 }
+    else if (properties & TINT_DRY_FOLIAGE) != 0 { 4u8 }
+    else { 0u8 }
+}
+
+fn tint_kind_of(name: str) -> u8 {
+    if name == "minecraft:water" || name == "minecraft:bubble_column" { 3u8 }
+    else if name.contains("leaves") || name == "minecraft:vine" { 2u8 }
+    else if name.contains("grass") || name == "minecraft:fern" || name == "minecraft:tall_grass" { 1u8 }
+    else { 0u8 }
+}
+
+fn ColorConfig.tint_for(cfg: ColorConfig, biome: str, alt_biome: str, kind: u8) -> u32 {
+    let idx: u64 = if kind >= 1 { (kind - 1).to_u64() } else { 0u64 }
+    let keys = [biome.clone(), alt_biome.clone(), "minecraft:plains".clone(), "1".clone()]
+    let i: u64 = 0
+    while i < 4 {
+        match cfg.tints.lookup(keys[i].clone()) {
+            .Some(ts) => {
+                if idx < ts.len() { return ts[idx] }
+            }
+            .None => {}
+        }
+        i += 1
+    }
+    if idx == 0 { 0x91BD59u32 }
+    else if idx == 1 { 0x77AB2Fu32 }
+    else if idx == 2 { 0x3F76E4u32 }
+    else { 0xA38046u32 }
+}
+
+pub fn ColorConfig.block_color(cfg: ColorConfig, name: str, state: str, biome: str, alt_biome: str) -> BlockColor {
+    let single: BlockColor = BlockColor { color: MISSING_COLOR, properties: 0u8 }
+    match cfg.colors.lookup(name) {
+        .Some(sc) => {
+            let bc = sc.single
+            if state != "" {
+                match sc.states.lookup(state) {
+                    .Some(c) => bc = c,
+                    .None => {}
+                }
+            }
+            if bc.color == MISSING_COLOR { return bc }
+            let kind = tint_kind_from_props(bc.properties)
+            if kind == 0 && cfg.heuristic_tints { kind = tint_kind_of(name) }
+            if kind == 0 { return bc }
+            let tint = cfg.tint_for(biome, alt_biome, kind)
+            let tinted = apply_tint(0xFF00_0000 | bc.color, tint)
+            BlockColor { color: tinted & 0x00FF_FFFF, properties: 0u8 }
+        }
+        .None => single,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Block-state bitsets (Java BitSet little-endian bytes, base64)
+
+fn b64_char(idx: u32) -> str {
+    let a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let k = idx.to_u64()
+    a[k..k + 1u64].clone()
+}
+
+pub fn base64_encode(bytes: Vec<u8>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i + 3 <= bytes.len() {
+        let n = (bytes[i].to_u32() << 16) | (bytes[i + 1].to_u32() << 8) | bytes[i + 2].to_u32()
+        out.push(b64_char((n >> 18) & 63))
+        out.push(b64_char((n >> 12) & 63))
+        out.push(b64_char((n >> 6) & 63))
+        out.push(b64_char(n & 63))
+        i += 3
+    }
+    let rem = bytes.len() - i
+    if rem == 1 {
+        let n = bytes[i].to_u32() << 16
+        out.push(b64_char((n >> 18) & 63))
+        out.push(b64_char((n >> 12) & 63))
+        out.push("=")
+        out.push("=")
+    } else if rem == 2 {
+        let n = (bytes[i].to_u32() << 16) | (bytes[i + 1].to_u32() << 8)
+        out.push(b64_char((n >> 18) & 63))
+        out.push(b64_char((n >> 12) & 63))
+        out.push(b64_char((n >> 6) & 63))
+        out.push("=")
+    }
+    out
+}
+
+pub fn state_key(states: Map<str, Map<str, u64>>, props: Option<Compound>) -> str {
+    let bits: Vec<u64> = []
+    match props {
+        .Some(c) => {
+            let i: u64 = 0
+            while i < c.entries.len() {
+                let key = c.entries[i].0.clone()
+                let val = c.entries[i].1.clone()
+                match states.lookup(key) {
+                    .Some(vmap) => match val.as_string() {
+                        .Some(s) => match vmap.lookup(s) {
+                            .Some(bit) => bits.push(bit),
+                            .None => {}
+                        }
+                        .None => {}
+                    }
+                    .None => {}
+                }
+                i += 1
+            }
+        }
+        .None => {}
+    }
+    if bits.len() == 0 { return "".clone() }
+    let max_bit: u64 = 0
+    for b in bits.clone() {
+        if b > max_bit { max_bit = b }
+    }
+    let nbytes = (max_bit / 8u64) + 1u64
+    let bytes = Vec.filled<u8>(nbytes, 0u8)
+    for b in bits {
+        let idx = b / 8u64
+        bytes[idx] = bytes[idx] | (1u8 << (b % 8u64).to_u8())
+    }
+    base64_encode(bytes)
+}
+
+// ---------------------------------------------------------------------------
+// color_properties.json + biome registry
+
+fn parse_name_set(v: std.json.Value) -> Map<str, bool> {
+    let out = Map.new<str, bool>()
+    match v {
+        std.json.Value.List { items } => {
+            let i: u64 = 0
+            while i < items.len() {
+                match items[i].clone() {
+                    std.json.Value.Str { value } => { let _ = out.insert(value, true) }
+                    _ => {}
+                }
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn ColorProperties.fallback() -> ColorProperties {
+    let cp = ColorProperties {
+        air: Map.new<str, bool>(),
+        transparent: Map.new<str, bool>(),
+        water: Map.new<str, bool>(),
+        foliage: Map.new<str, bool>(),
+    }
+    let _ = cp.air.insert("minecraft:air", true)
+    let _ = cp.air.insert("minecraft:cave_air", true)
+    let _ = cp.air.insert("minecraft:void_air", true)
+    let _ = cp.transparent.insert("minecraft:air", true)
+    let _ = cp.transparent.insert("minecraft:cave_air", true)
+    let _ = cp.transparent.insert("minecraft:void_air", true)
+    let _ = cp.transparent.insert("minecraft:barrier", true)
+    let _ = cp.transparent.insert("minecraft:light", true)
+    let _ = cp.transparent.insert("minecraft:structure_void", true)
+    let _ = cp.water.insert("minecraft:water", true)
+    let _ = cp.water.insert("minecraft:bubble_column", true)
+    cp
+}
+
+pub fn ColorProperties.load() -> ColorProperties needs { std.sys.Fs } {
+    let path = "resources/mapping/color_properties.json"
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return ColorProperties.fallback() }
+    let root: std.json.Value = try { std.json.decode_value_bytes(std.bytes.of_str(text), 64u64)? } catch { _ => return ColorProperties.fallback() }
+    let cp = ColorProperties.fallback()
+    match json_get(root.clone(), "air") { .Some(v) => cp.air = parse_name_set(v), .None => {} }
+    match json_get(root.clone(), "transparent") { .Some(v) => cp.transparent = parse_name_set(v), .None => {} }
+    match json_get(root.clone(), "water") { .Some(v) => cp.water = parse_name_set(v), .None => {} }
+    match json_get(root, "foliage") { .Some(v) => cp.foliage = parse_name_set(v), .None => {} }
+    cp
+}
+
+fn load_biome_maps() -> (Map<str, i64>, Map<i64, str>) needs { std.sys.Fs } {
+    let by_name = Map.new<str, i64>()
+    let by_id = Map.new<i64, str>()
+    let path = "resources/mapping/registry/biome_name_to_id.json"
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return (by_name, by_id) }
+    let root: std.json.Value = try { std.json.decode_value_bytes(std.bytes.of_str(text), 64u64)? } catch { _ => return (by_name, by_id) }
+    match root {
+        std.json.Value.Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                match values[i].clone() {
+                    std.json.Value.Number { value } => {
+                        let parsed: Option<i64> = try { Option.Some(std.num.parse_i64(value.text)?) } catch { _ => Option.None }
+                        match parsed {
+                            .Some(id) => {
+                                let _ = by_name.insert(keys[i].clone(), id)
+                                let _ = by_id.insert(id, keys[i].clone())
+                            }
+                            .None => {}
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    (by_name, by_id)
+}
+
+pub fn ColorTable.fallback() -> ColorTable {
+    let xaero = ColorConfig.empty(true)
+    let sc = Map.new<str, BlockColor>()
+    let _ = xaero.colors.insert("minecraft:stone", StateColors { single: BlockColor { color: 0x7C7C7C, properties: 0 }, states: Map.new<str, BlockColor>() })
+    let _ = xaero.colors.insert("minecraft:dirt", StateColors { single: BlockColor { color: 0x86603D, properties: 0 }, states: Map.new<str, BlockColor>() })
+    let _ = xaero.colors.insert("minecraft:grass_block", StateColors { single: BlockColor { color: 0x7FA34A, properties: 0 }, states: Map.new<str, BlockColor>() })
+    let _ = xaero.colors.insert("minecraft:sand", StateColors { single: BlockColor { color: 0xDBCF99, properties: 0 }, states: Map.new<str, BlockColor>() })
+    let _ = xaero.colors.insert("minecraft:water", StateColors { single: BlockColor { color: 0x3F76E4, properties: 0 }, states: Map.new<str, BlockColor>() })
+    let _ = xaero.colors.insert("minecraft:oak_leaves", StateColors { single: BlockColor { color: 0x4A7F31, properties: 0 }, states: Map.new<str, BlockColor>() })
+    let _ = xaero.colors.insert("minecraft:bedrock", StateColors { single: BlockColor { color: 0x565656, properties: 0 }, states: Map.new<str, BlockColor>() })
+    ColorTable {
+        xaero: xaero,
+        props: ColorProperties.fallback(),
+        biome_id_by_name: Map.new<str, i64>(),
+        biome_name_by_id: Map.new<i64, str>(),
+    }
+}
+
+pub fn ColorTable.load() -> ColorTable needs { std.sys.Fs, std.sys.Env } {
+    let path = match std.sys.Env.var("BLOODMCA_COLORS") {
+        .Some(p) => p.clone(),
+        .None => "resources/mapping/java_xaero/colors.json".clone(),
+    }
+    let xaero = ColorConfig.load_path(path, true)
+    if xaero.colors.len() == 0 {
+        return ColorTable {
+            xaero: xaero,
+            props: ColorProperties.load(),
+            biome_id_by_name: Map.new<str, i64>(),
+            biome_name_by_id: Map.new<i64, str>(),
+        }
+    }
+    let (by_name, by_id) = load_biome_maps()
+    ColorTable {
+        xaero: xaero,
+        props: ColorProperties.load(),
+        biome_id_by_name: by_name,
+        biome_name_by_id: by_id,
+    }
+}
+
+pub fn ColorTable.is_air(t: ColorTable, name: str) -> bool {
+    let n = normalize_name(name)
+    t.props.air.contains(n)
+}
+
+pub fn ColorTable.is_transparent(t: ColorTable, name: str) -> bool {
+    let n = normalize_name(name)
+    t.props.transparent.contains(n)
+}
+
+pub fn ColorTable.is_water(t: ColorTable, name: str) -> bool {
+    let n = normalize_name(name)
+    t.props.water.contains(n)
+}
+
+pub fn is_transparent(name: str) -> bool {
+    let n = normalize_name(name)
+    n == "minecraft:air" || n == "minecraft:cave_air" || n == "minecraft:void_air"
+        || n == "minecraft:barrier" || n == "minecraft:light" || n == "minecraft:structure_void"
+}
+
+pub fn is_water(name: str) -> bool {
+    let n = normalize_name(name)
+    n == "minecraft:water" || n == "minecraft:bubble_column"
+}
+
+pub fn is_air_name(name: str) -> bool {
+    let n = normalize_name(name)
+    n == "minecraft:air" || n == "minecraft:cave_air" || n == "minecraft:void_air"
+}
+
+fn ColorTable.alt_biome_key(t: ColorTable, biome: str) -> str {
+    if biome == "" { return "minecraft:plains".clone() }
+    if biome.starts_with("minecraft:") {
+        match t.biome_id_by_name.lookup(biome) {
+            .Some(id) => return "$id",
+            .None => {}
+        }
+    } else {
+        let parsed: Option<i64> = try { Option.Some(std.num.parse_i64(biome)?) } catch { _ => Option.None }
+        match parsed {
+            .Some(id) => match t.biome_name_by_id.lookup(id) {
+                .Some(n) => return n.clone(),
+                .None => {}
+            }
+            .None => {}
+        }
+    }
+    "minecraft:plains".clone()
+}
+
+pub fn ColorTable.resolve(t: ColorTable, version: ColorConfig, name: str, state: str, xstate: str, biome: str) -> u32 {
+    let n = normalize_name(name)
+    let alt = t.alt_biome_key(biome)
+    let bc = t.xaero.block_color(n.clone(), xstate.clone(), biome.clone(), alt.clone())
+    if bc.color == MISSING_COLOR {
+        let vc = version.block_color(n.clone(), state.clone(), biome.clone(), alt.clone())
+        if vc.color != MISSING_COLOR { bc = vc }
+    }
+    if bc.color == MISSING_COLOR { return 0xFF7C7C7C }
+    0xFF00_0000 | (bc.color & 0x00FF_FFFF)
+}
+
+pub fn ColorTable.color(t: ColorTable, name: str, biome: str) -> u32 {
+    t.resolve(ColorConfig.empty(false), name, "", "", biome)
+}
+
+// ---------------------------------------------------------------------------
+// Heightmap configs
+
+pub struct HeightmapConfig {
+    pub sets: Map<str, Map<str, bool>>,
+}
+
+fn parse_name_array(v: std.json.Value) -> Map<str, bool> {
+    parse_name_set(v)
+}
+
+pub fn HeightmapConfig.empty() -> HeightmapConfig {
+    HeightmapConfig { sets: Map.new<str, Map<str, bool>>() }
+}
+
+pub fn HeightmapConfig.load_path(path: str) -> HeightmapConfig needs { std.sys.Fs } {
+    if path == "" { return HeightmapConfig.empty() }
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return HeightmapConfig.empty() }
+    let root: std.json.Value = try { std.json.decode_value_bytes(std.bytes.of_str(text), 64u64)? } catch { _ => return HeightmapConfig.empty() }
+    let hm = HeightmapConfig.empty()
+    match root {
+        std.json.Value.Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                let _ = hm.sets.insert(keys[i].clone(), parse_name_array(values[i].clone()))
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    hm
+}
+
+pub fn heightmap_config_path(dv: i32) -> str {
+    if dv >= DV_26_3_S4 { "resources/mapping/java_26/heightmaps_26.3-snapshot-4.json".clone() }
+    else if dv >= DV_26_3_S1 { "resources/mapping/java_26/heightmaps_26.3-snapshot-1.json".clone() }
+    else if dv >= DV_26_2_S1 { "resources/mapping/java_26/heightmaps_26.2-snapshot-1.json".clone() }
+    else if dv >= DV_26_1_S1 { "resources/mapping/java_26/heightmaps_26.1-snapshot-1.json".clone() }
+    else if dv >= DV_25W32A { "resources/mapping/java_1_21/heightmaps_25w32a.json".clone() }
+    else if dv >= DV_24W18A { "resources/mapping/java_1_21/heightmaps_24w18a.json".clone() }
+    else if dv >= DV_23W12A { "resources/mapping/java_1_20/heightmaps_23w12a.json".clone() }
+    else if dv >= DV_22W11A { "resources/mapping/java_1_19/heightmaps_22w11a.json".clone() }
+    else if dv >= DV_21W37A { "resources/mapping/java_1_18/heightmaps_21w37a.json".clone() }
+    else if dv >= DV_20W45A { "resources/mapping/java_1_17/heightmaps_20w45a.json".clone() }
+    else if dv >= DV_20W06A { "resources/mapping/java_1_16/heightmaps_20w06a.json".clone() }
+    else if dv >= DV_19W34A { "resources/mapping/java_1_15/heightmaps_19w34a.json".clone() }
+    else if dv >= DV_18W43A { "resources/mapping/java_1_14/heightmaps_18w43a.json".clone() }
+    else if dv >= DV_18W19A { "resources/mapping/java_1_13/heightmaps_18w19a.json".clone() }
+    else { "".clone() }
+}
+
+pub fn HeightmapConfig.for_version(dv: i32) -> HeightmapConfig needs { std.sys.Fs } {
+    HeightmapConfig.load_path(heightmap_config_path(dv))
+}
+
+pub fn HeightmapConfig.contains(hm: HeightmapConfig, set: str, name: str) -> bool {
+    let n = normalize_name(name)
+    match hm.sets.lookup(set) {
+        .Some(m) => m.contains(n),
+        .None => false,
+    }
+}
+
+pub fn HeightmapConfig.is_world_surface(hm: HeightmapConfig, name: str) -> bool {
+    hm.contains("world_surface", name)
+}
+
+pub fn HeightmapConfig.is_motion_blocking(hm: HeightmapConfig, name: str) -> bool {
+    hm.contains("motion_blocking", name)
+}
+
+pub fn HeightmapConfig.is_ocean_floor(hm: HeightmapConfig, name: str) -> bool {
+    hm.contains("ocean_floor", name)
+}
+
+pub fn HeightmapConfig.is_light_blocking(hm: HeightmapConfig, name: str) -> bool {
+    hm.contains("light_blocking", name)
+}
+
+pub fn HeightmapConfig.is_leaves(hm: HeightmapConfig, name: str) -> bool {
+    hm.contains("leaves", name)
+}
+
+// ---------------------------------------------------------------------------
+
+test "color table fallback" {
+    let t = ColorTable.fallback()
+    assert t.color("minecraft:stone", "minecraft:plains") == 0xFF7C7C7C
+    assert t.color("minecraft:water", "minecraft:plains") != 0
+    assert apply_tint(0xFF808080, 0xFF804020) == 0xFF402010
+}
+
+test "state key base64" {
+    assert base64_encode([0u8, 0u8, 0u8]) == "AAAA"
+    assert base64_encode([1u8, 2u8, 3u8]) == "AQID"
+    assert base64_encode([0xFFu8]) == "/w=="
+    assert base64_encode([0x02u8, 0x02u8, 0u8, 0u8, 0u8, 0u8]) == "AgIAAAAA"
+}
+
+test "state colors lookup" {
+    let sc = StateColors {
+        single: BlockColor { color: 0x112233, properties: 0u8 },
+        states: Map.new<str, BlockColor>(),
+    }
+    let _ = sc.states.insert("AQI=", BlockColor { color: 0x445566, properties: 0u8 })
+    let cfg = ColorConfig.empty(false)
+    let _ = cfg.colors.insert("minecraft:test", sc)
+    assert cfg.block_color("minecraft:test", "", "minecraft:plains", "1").color == 0x112233
+    assert cfg.block_color("minecraft:test", "AQI=", "minecraft:plains", "1").color == 0x445566
+    assert cfg.block_color("minecraft:test", "missing", "minecraft:plains", "1").color == 0x112233
+}
+
+test "version config dispatch" {
+    assert color_config_path(5003) == "resources/mapping/java_26/colors_26.3-snapshot-1.json"
+    assert color_config_path(4536) == "resources/mapping/java_1_21/colors_25w32a.json"
+    assert color_config_path(1451) == "resources/mapping/java_1_13/colors_17w47a.json"
+    assert color_config_path(1444) == ""
+    assert heightmap_config_path(5003) == "resources/mapping/java_26/heightmaps_26.3-snapshot-4.json"
+    assert heightmap_config_path(1484) == "resources/mapping/java_1_13/heightmaps_18w19a.json"
+    assert heightmap_config_path(1000) == ""
+}
+
+test "state key from properties" {
+    let states = Map.new<str, Map<str, u64>>()
+    let values = Map.new<str, u64>()
+    let _ = values.insert("bar", 0u64)
+    let _ = values.insert("baz", 9u64)
+    let _ = states.insert("foo", values)
+    let props = Compound.new()
+    props.set("foo", Tag.String("bar"))
+    assert state_key(states.clone(), Option.Some(props)) == "AQ=="
+    let props2 = Compound.new()
+    props2.set("foo", Tag.String("baz"))
+    assert state_key(states.clone(), Option.Some(props2)) == "AAI="
+    assert state_key(states, Option.None) == ""
+}
+
+test "color resolve falls back to version config" {
+    let t = ColorTable.fallback()
+    let v = ColorConfig.empty(false)
+    let sc = StateColors {
+        single: BlockColor { color: 0x123456, properties: 0u8 },
+        states: Map.new<str, BlockColor>(),
+    }
+    let _ = v.colors.insert("minecraft:version_only", sc)
+    assert t.resolve(v.clone(), "minecraft:version_only", "", "", "minecraft:plains") == 0xFF123456
+    assert t.resolve(v, "minecraft:stone", "", "", "minecraft:plains") == 0xFF7C7C7C
+}
+
+test "load version color and heightmap config" {
+    provide { std.sys.Host } {
+        let cfg = ColorConfig.for_version(3940)
+        assert cfg.colors.len() > 1000u64
+        assert cfg.tints.len() > 10u64
+        assert cfg.colors.contains("minecraft:stone")
+        let hm = HeightmapConfig.for_version(3940)
+        assert hm.is_world_surface("minecraft:stone")
+        assert hm.is_world_surface("minecraft:water")
+        assert hm.is_leaves("minecraft:oak_leaves")
+        assert !hm.is_world_surface("minecraft:air")
+    }
+}

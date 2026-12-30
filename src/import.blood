@@ -1,0 +1,372 @@
+namespace bloodmca
+
+pub struct ImportReport {
+    pub imported: u64,
+    pub skipped: u64,
+    pub regions_written: u64,
+}
+
+pub fn ImportReport.new() -> ImportReport {
+    ImportReport { imported: 0u64, skipped: 0u64, regions_written: 0u64 }
+}
+
+/// Region directory for one of a dimension's mca kinds.
+pub fn kind_dir(w: World, kind: str) -> str {
+    std.path.join(w.dimension.clone(), kind.clone())
+}
+
+pub fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { _ => false }
+}
+
+/// Snapshot one mca file into the dimension's backup set. Region files keep
+/// the flat layout; poi/entities snapshots are separated by kind so all three
+/// files can share a stamp without overwriting each other.
+pub fn backup_kind_region(dir: str, location: Point2i, stamp: u64) -> bool needs { std.sys.Fs } {
+    let path = std.path.join(dir.clone(), mca_file_name(location))
+    if !file_exists(path.clone()) { return false }
+    let dim = try { std.path.parent(dir.clone())? } catch { _ => return false }
+    let base = std.path.join(dim, "mca-selector-backups/${format_backup_stamp(stamp)}")
+    let kind = dimension_name(dir.clone())
+    let target_dir = if kind == "region" { base } else { std.path.join(base, kind) }
+    let _ = try { std.sys.Fs.make_dir_all(target_dir.clone())?; true } catch { _ => return false }
+    let to = std.path.join(target_dir, mca_file_name(location))
+    let _ = try { std.sys.Fs.copy_file(path, to)?; true } catch { _ => return false }
+    true
+}
+
+/// Every region coordinate present in any of the dimension's three mca dirs.
+pub fn scan_kind_regions(w: World) -> Vec<Point2i> needs { std.sys.Fs } {
+    let out: Vec<Point2i> = []
+    for kind in ["region", "poi", "entities"] {
+        for p in scan_regions(kind_dir(w.clone(), kind)) {
+            if !out.contains(p) { out.push(p) }
+        }
+    }
+    out
+}
+
+/// Delete selected chunks from one kind's region file, backing it up first.
+/// Returns true when the file changed.
+pub fn delete_from_kind(dir: str, location: Point2i, cs: ChunkSet, stamp: u64) -> bool needs { std.sys.Fs } fails { Error } {
+    let path = std.path.join(dir.clone(), mca_file_name(location))
+    if !file_exists(path) { return false }
+    let reg = read_region(dir.clone(), location)?
+    let i: u64 = 0
+    let changed = false
+    while i < 1024 {
+        if cs.get(i) {
+            match reg.chunks[i] {
+                .Some(_) => {
+                    reg.chunks[i] = Option.None
+                    changed = true
+                }
+                .None => {}
+            }
+        }
+        i += 1
+    }
+    if changed {
+        let _ = backup_kind_region(dir.clone(), location, stamp)
+        write_region(dir, reg)?
+    }
+    changed
+}
+
+/// Delete one kind's whole region file after backing it up.
+pub fn delete_whole_kind_region(dir: str, location: Point2i, stamp: u64) needs { std.sys.Fs } {
+    let path = std.path.join(dir.clone(), mca_file_name(location))
+    if !file_exists(path.clone()) { return }
+    let _ = backup_kind_region(dir, location, stamp)
+    let _ = try { std.sys.Fs.remove(path)?; true } catch { _ => false }
+}
+
+fn clear_or_replace_payload(mut dst: Region, src: Region, i: u64) -> bool {
+    match src.chunks[i] {
+        .Some(payload) => {
+            let copy = payload.clone()
+            copy.location = Point2i.from_chunk_index(i.to_i32())
+            dst.chunks[i] = Option.Some(copy)
+            true
+        }
+        .None => {
+            match dst.chunks[i] {
+                .Some(_) => {
+                    dst.chunks[i] = Option.None
+                    true
+                }
+                .None => false
+            }
+        }
+    }
+}
+
+/// Import selected source chunks into the destination world at matching
+/// region/chunk positions. Region, poi, and entities payloads are replaced
+/// together for every imported chunk; non-selected destination chunks are
+/// left untouched. Existing destination files are backed up before writing.
+pub fn import_chunks(src: World, dst: World, sel: Selection, overwrite: bool) -> ImportReport needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    if sel.is_empty() { fail bloodmca.Error.Bad { text: "selection is empty" } }
+    let report = ImportReport.new()
+    let stamp = backup_stamp()
+    let now_ts = (std.sys.Clock.now() / 1_000_000_000u64).to_u32()
+    let src_regions = scan_regions(src.region_dir.clone())
+    for rp in src_regions {
+        let selected = match sel.selected_chunks(rp) {
+            .Some(cs) => {
+                if cs.is_empty() { continue }
+                Option.Some(cs)
+            }
+            .None => Option.Some(ChunkSet.full()),
+        }
+        let cs = selected ?? ChunkSet.new()
+        let src_region = read_region(src.region_dir.clone(), rp)?
+        let dst_region = read_region(dst.region_dir.clone(), rp)?
+        let src_poi = read_region(kind_dir(src.clone(), "poi"), rp)?
+        let dst_poi = read_region(kind_dir(dst.clone(), "poi"), rp)?
+        let src_entities = read_region(kind_dir(src.clone(), "entities"), rp)?
+        let dst_entities = read_region(kind_dir(dst.clone(), "entities"), rp)?
+        let changed_region = false
+        let changed_poi = false
+        let changed_entities = false
+        let i: u64 = 0
+        while i < 1024 {
+            if cs.get(i) {
+                match src_region.chunks[i] {
+                    .Some(src_chunk) => {
+                        let dst_has = match dst_region.chunks[i] {
+                            .Some(_) => true,
+                            .None => false,
+                        }
+                        if dst_has && !overwrite {
+                            report.skipped += 1
+                        } else {
+                            let copy = src_chunk.clone()
+                            copy.location = Point2i.from_chunk_index(i.to_i32())
+                            copy.timestamp = now_ts
+                            dst_region.chunks[i] = Option.Some(copy)
+                            report.imported += 1
+                            changed_region = true
+                            if clear_or_replace_payload(mut dst_poi, src_poi.clone(), i) {
+                                changed_poi = true
+                            }
+                            if clear_or_replace_payload(mut dst_entities, src_entities.clone(), i) {
+                                changed_entities = true
+                            }
+                        }
+                    }
+                    .None => { report.skipped += 1 }
+                }
+            }
+            i += 1
+        }
+        if changed_region {
+            let _ = backup_kind_region(dst.region_dir.clone(), rp, stamp)
+            write_region(dst.region_dir.clone(), dst_region)?
+        }
+        if changed_poi {
+            let _ = backup_kind_region(kind_dir(dst.clone(), "poi"), rp, stamp)
+            write_region(kind_dir(dst.clone(), "poi"), dst_poi)?
+        }
+        if changed_entities {
+            let _ = backup_kind_region(kind_dir(dst.clone(), "entities"), rp, stamp)
+            write_region(kind_dir(dst.clone(), "entities"), dst_entities)?
+        }
+        if changed_region || changed_poi || changed_entities {
+            report.regions_written += 1
+        }
+    }
+    report
+}
+
+test "import selected chunks with sidecars and backups" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodmca-import")?
+        defer dir.close()?
+        let src_root = std.path.join(dir.path(), "src")
+        let dst_root = std.path.join(dir.path(), "dst")
+        let src_region_dir = std.path.join(src_root, "region")
+        let src_poi_dir = std.path.join(src_root, "poi")
+        let src_entities_dir = std.path.join(src_root, "entities")
+        let dst_region_dir = std.path.join(dst_root, "region")
+        let dst_poi_dir = std.path.join(dst_root, "poi")
+        let dst_entities_dir = std.path.join(dst_root, "entities")
+        for d in [
+            src_region_dir.clone(), src_poi_dir.clone(), src_entities_dir.clone(),
+            dst_region_dir.clone(), dst_poi_dir.clone(), dst_entities_dir.clone(),
+        ] {
+            std.sys.Fs.make_dir_all(d.clone())?
+        }
+        let loc = Point2i.new(0, 0)
+
+        // Source has chunks 0 and 1 with poi/entities payloads.
+        let src_reg = Region.empty(loc)
+        let src_poi_reg = Region.empty(loc)
+        let src_entities_reg = Region.empty(loc)
+        let i: u64 = 0
+        while i < 2 {
+            let root = Compound.new()
+            root.set("DataVersion", Tag.Int((100i32 + i.to_i32())))
+            let ch = Chunk {
+                location: Point2i.from_chunk_index(i.to_i32()),
+                timestamp: 1u32,
+                compression: .Zlib,
+                data: write_root(root),
+                compressed: [],
+                dirty: true,
+            }
+            src_reg.chunks[i] = Option.Some(ch)
+            let prepoi = Compound.new()
+            prepoi.set("Poi", Tag.Int((200i32 + i.to_i32())))
+            src_poi_reg.chunks[i] = Option.Some(Chunk {
+                location: Point2i.from_chunk_index(i.to_i32()),
+                timestamp: 1u32,
+                compression: .Zlib,
+                data: write_root(prepoi),
+                compressed: [],
+                dirty: true,
+            })
+            let ent = Compound.new()
+            ent.set("Entities", Tag.Int((300i32 + i.to_i32())))
+            src_entities_reg.chunks[i] = Option.Some(Chunk {
+                location: Point2i.from_chunk_index(i.to_i32()),
+                timestamp: 1u32,
+                compression: .Zlib,
+                data: write_root(ent),
+                compressed: [],
+                dirty: true,
+            })
+            i += 1
+        }
+        write_region(src_region_dir.clone(), src_reg)?
+        write_region(src_poi_dir.clone(), src_poi_reg)?
+        write_region(src_entities_dir.clone(), src_entities_reg)?
+
+        // Destination has chunk 0 (which must be skipped without overwrite)
+        // and chunk 2 (untouched).
+        let dst_reg = Region.empty(loc)
+        let d: u64 = 0
+        while d < 3 {
+            if d == 1 { d += 1; continue }
+            let root = Compound.new()
+            root.set("DataVersion", Tag.Int((900i32 + d.to_i32())))
+            dst_reg.chunks[d] = Option.Some(Chunk {
+                location: Point2i.from_chunk_index(d.to_i32()),
+                timestamp: 9u32,
+                compression: .Zlib,
+                data: write_root(root),
+                compressed: [],
+                dirty: true,
+            })
+            d += 1
+        }
+        write_region(dst_region_dir.clone(), dst_reg)?
+        let dst_poi_reg = Region.empty(loc)
+        let p = Compound.new()
+        p.set("OldPoi", Tag.Int(1))
+        dst_poi_reg.chunks[0] = Option.Some(Chunk {
+            location: Point2i.from_chunk_index(0),
+            timestamp: 9u32,
+            compression: .Zlib,
+            data: write_root(p),
+            compressed: [],
+            dirty: true,
+        })
+        write_region(dst_poi_dir.clone(), dst_poi_reg)?
+
+        let sel = Selection.new()
+        sel.add_chunk(Point2i.from_chunk_index(0))
+        sel.add_chunk(Point2i.from_chunk_index(1))
+        let src = World { root: src_root.clone(), dimension: src_root.clone(), region_dir: src_region_dir.clone() }
+        let dst = World { root: dst_root.clone(), dimension: dst_root.clone(), region_dir: dst_region_dir.clone() }
+        let report = import_chunks(src, dst, sel, false)?
+        assert report.imported == 1u64
+        assert report.skipped == 1u64
+
+        let back = read_region(dst_region_dir.clone(), loc)?
+        assert back.chunks[0] is .Some(_)
+        assert back.chunks[1] is .Some(_)
+        assert back.chunks[2] is .Some(_)
+        let ch0 = match back.chunks[0] {
+            .Some(c) => c.clone(),
+            .None => Chunk { location: Point2i.new(0, 0), timestamp: 0u32, compression: .None, data: [], compressed: [], dirty: false },
+        }
+        let ch1 = match back.chunks[1] {
+            .Some(c) => c.clone(),
+            .None => Chunk { location: Point2i.new(0, 0), timestamp: 0u32, compression: .None, data: [], compressed: [], dirty: false },
+        }
+        assert data_version(read_root(ch0.data) ?? Compound.new()) == 900
+        assert data_version(read_root(ch1.data) ?? Compound.new()) == 101
+
+        let back_poi = read_region(dst_poi_dir.clone(), loc)?
+        assert back_poi.chunks[1] is .Some(_)
+        let back_entities = read_region(dst_entities_dir.clone(), loc)?
+        assert back_entities.chunks[1] is .Some(_)
+
+        // A backup for the destination region must exist in one of the stamp
+        // dirs (the exact second can roll over mid-test).
+        let backups = try { std.sys.Fs.list(std.path.join(dst_root.clone(), "mca-selector-backups"))? } catch { _ => [] }
+        assert backups.len() >= 1
+        // overwrite replaces chunk 0 and its stale payloads
+        let sel2 = Selection.new()
+        sel2.add_chunk(Point2i.from_chunk_index(0))
+        let report2 = import_chunks(World {
+            root: src_root.clone(), dimension: src_root.clone(), region_dir: src_region_dir.clone(),
+        }, World {
+            root: dst_root.clone(), dimension: dst_root.clone(), region_dir: dst_region_dir.clone(),
+        }, sel2, true)?
+        assert report2.imported == 1u64
+        let back2 = read_region(dst_region_dir, loc)?
+        let ch0b = match back2.chunks[0] {
+            .Some(c) => c.clone(),
+            .None => Chunk { location: Point2i.new(0, 0), timestamp: 0u32, compression: .None, data: [], compressed: [], dirty: false },
+        }
+        assert data_version(read_root(ch0b.data) ?? Compound.new()) == 100
+    }
+}
+
+test "delete chunks across region poi and entities" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodmca-delete-kinds")?
+        defer dir.close()?
+        let dim = std.path.join(dir.path(), "dim")
+        let region_dir = std.path.join(dim.clone(), "region")
+        let poi_dir = std.path.join(dim.clone(), "poi")
+        let entities_dir = std.path.join(dim.clone(), "entities")
+        for d in [region_dir.clone(), poi_dir.clone(), entities_dir.clone()] {
+            std.sys.Fs.make_dir_all(d.clone())?
+        }
+        let loc = Point2i.new(0, 0)
+        let reg = Region.empty(loc)
+        let i: u64 = 0
+        while i < 3 {
+            let root = Compound.new()
+            root.set("DataVersion", Tag.Int((100i32 + i.to_i32())))
+            let ch = Chunk {
+                location: Point2i.from_chunk_index(i.to_i32()),
+                timestamp: 1u32,
+                compression: .Zlib,
+                data: write_root(root),
+                compressed: [],
+                dirty: true,
+            }
+            reg.chunks[i] = Option.Some(ch)
+            i += 1
+        }
+        for d in [region_dir.clone(), poi_dir.clone(), entities_dir.clone()] {
+            write_region(d, reg.clone())?
+        }
+        let w = World { root: dim.clone(), dimension: dim.clone(), region_dir: region_dir.clone() }
+        let sel = Selection.new()
+        sel.add_chunk(Point2i.from_chunk_index(1))
+        let _ = delete_chunks(w, sel)?
+        assert read_region(region_dir.clone(), loc)?.chunks[1] is .None
+        assert read_region(poi_dir.clone(), loc)?.chunks[1] is .None
+        assert read_region(entities_dir.clone(), loc)?.chunks[1] is .None
+        assert read_region(region_dir.clone(), loc)?.chunks[0] is .Some(_)
+        assert read_region(poi_dir.clone(), loc)?.chunks[0] is .Some(_)
+        assert read_region(entities_dir.clone(), loc)?.chunks[0] is .Some(_)
+        let backups = try { std.sys.Fs.list(std.path.join(dim.clone(), "mca-selector-backups"))? } catch { _ => [] }
+        assert backups.len() >= 1
+    }
+}

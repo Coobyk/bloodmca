@@ -243,6 +243,243 @@ pub fn decompress(c: Compression, data: [u8]) -> Vec<u8> fails { Error } {
     }
 }
 
+// ---------------------------------------------------------------------------
+// LZ4 block writer (lz4-java LZ4BlockOutputStream framing, 64 KiB blocks)
+
+const XXH_P1: u32 = 2654435761u32
+const XXH_P2: u32 = 2246822519u32
+const XXH_P3: u32 = 3266489917u32
+const XXH_P4: u32 = 668265263u32
+const XXH_P5: u32 = 374761393u32
+const LZ4_CHECKSUM_SEED: u32 = 0x9747_B28Cu32
+
+priv fn xxh_add(a: u32, b: u32) -> u32 {
+    ((a.to_u64() + b.to_u64()) & 0xFFFF_FFFFu64).to_u32()
+}
+
+priv fn xxh_mul(a: u32, b: u32) -> u32 {
+    ((a.to_u64() * b.to_u64()) & 0xFFFF_FFFFu64).to_u32()
+}
+
+priv fn xxh_sub(a: u32, b: u32) -> u32 {
+    let x = a.to_u64()
+    let y = b.to_u64()
+    if x >= y { (x - y).to_u32() } else { ((x + 0x1_0000_0000u64) - y).to_u32() }
+}
+
+priv fn xxh_rotl(x: u32, n: u64) -> u32 {
+    let v = x.to_u64()
+    (((v << n) | (v >> (32u64 - n))) & 0xFFFF_FFFFu64).to_u32()
+}
+
+priv fn xxh_round(acc: u32, input: u32) -> u32 {
+    let a = xxh_add(acc, xxh_mul(input, XXH_P2))
+    xxh_mul(xxh_rotl(a, 13u64), XXH_P1)
+}
+
+fn lz4_checksum(data: [u8]) -> u32 {
+    let n = data.len()
+    let at: u64 = 0
+    let h: u32 = if n >= 16u64 {
+        let v1 = xxh_add(xxh_add(LZ4_CHECKSUM_SEED, XXH_P1), XXH_P2)
+        let v2 = xxh_add(LZ4_CHECKSUM_SEED, XXH_P2)
+        let v3 = LZ4_CHECKSUM_SEED
+        let v4 = xxh_sub(LZ4_CHECKSUM_SEED, XXH_P1)
+        let a1 = v1
+        let a2 = v2
+        let a3 = v3
+        let a4 = v4
+        while at + 16u64 <= n {
+            a1 = xxh_round(a1, load_u32_le(data, at))
+            a2 = xxh_round(a2, load_u32_le(data, at + 4u64))
+            a3 = xxh_round(a3, load_u32_le(data, at + 8u64))
+            a4 = xxh_round(a4, load_u32_le(data, at + 12u64))
+            at += 16u64
+        }
+        xxh_add(
+            xxh_add(xxh_rotl(a1, 1u64), xxh_rotl(a2, 7u64)),
+            xxh_add(xxh_rotl(a3, 12u64), xxh_rotl(a4, 18u64)),
+        )
+    } else {
+        xxh_add(LZ4_CHECKSUM_SEED, XXH_P5)
+    }
+    let hh = xxh_add(h, (n & 0xFFFF_FFFFu64).to_u32())
+    let p = at
+    while p + 4u64 <= n {
+        hh = xxh_add(hh, xxh_mul(load_u32_le(data, p), XXH_P3))
+        hh = xxh_mul(xxh_rotl(hh, 17u64), XXH_P4)
+        p += 4u64
+    }
+    while p < n {
+        hh = xxh_add(hh, xxh_mul(data[p].to_u32(), XXH_P5))
+        hh = xxh_mul(xxh_rotl(hh, 11u64), XXH_P1)
+        p += 1u64
+    }
+    hh = hh ^ (hh >> 15u32)
+    hh = xxh_mul(hh, XXH_P2)
+    hh = hh ^ (hh >> 13u32)
+    hh = xxh_mul(hh, XXH_P3)
+    hh = hh ^ (hh >> 16u32)
+    hh & 0x0FFF_FFFFu32
+}
+
+priv fn lz4_push_magic(mut out: Vec<u8>) {
+    out.push(76u8)
+    out.push(90u8)
+    out.push(52u8)
+    out.push(66u8)
+    out.push(108u8)
+    out.push(111u8)
+    out.push(99u8)
+    out.push(107u8)
+}
+
+priv fn lz4_write_block_header(mut out: Vec<u8>, method: u8, compressed_len: u64, original_len: u64, checksum: u32) {
+    lz4_push_magic(mut out)
+    out.push(method | 6u8)
+    out.push((compressed_len & 0xFFu64).to_u8())
+    out.push(((compressed_len >> 8u64) & 0xFFu64).to_u8())
+    out.push(((compressed_len >> 16u64) & 0xFFu64).to_u8())
+    out.push(((compressed_len >> 24u64) & 0xFFu64).to_u8())
+    out.push((original_len & 0xFFu64).to_u8())
+    out.push(((original_len >> 8u64) & 0xFFu64).to_u8())
+    out.push(((original_len >> 16u64) & 0xFFu64).to_u8())
+    out.push(((original_len >> 24u64) & 0xFFu64).to_u8())
+    out.push((checksum & 0xFFu32).to_u8())
+    out.push(((checksum >> 8u32) & 0xFFu32).to_u8())
+    out.push(((checksum >> 16u32) & 0xFFu32).to_u8())
+    out.push(((checksum >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn lz4_emit_sequence(mut out: Vec<u8>, data: [u8], anchor: u64, pos: u64, offset: u64, match_len: u64) {
+    let lit_len = pos - anchor
+    let ml = match_len - 4u64
+    let token_index = out.len()
+    out.push(0u8)
+    let token: u8 = 0u8
+    if lit_len >= 15u64 {
+        token = 0xF0u8
+        let r0 = lit_len - 15u64
+        let r = r0
+        while r >= 255u64 {
+            out.push(255u8)
+            r -= 255u64
+        }
+        out.push(r.to_u8())
+    } else {
+        token = (lit_len << 4u64).to_u8()
+    }
+    let i0 = anchor
+    let i = i0
+    while i < pos {
+        out.push(data[i])
+        i += 1u64
+    }
+    out.push((offset & 0xFFu64).to_u8())
+    out.push(((offset >> 8u64) & 0xFFu64).to_u8())
+    if ml >= 15u64 {
+        token = token | 0x0Fu8
+        let r1 = ml - 15u64
+        let r = r1
+        while r >= 255u64 {
+            out.push(255u8)
+            r -= 255u64
+        }
+        out.push(r.to_u8())
+    } else {
+        token = token | ml.to_u8()
+    }
+    out[token_index] = token
+}
+
+priv fn lz4_emit_last_literals(mut out: Vec<u8>, data: [u8], anchor: u64, n: u64) {
+    let lit_len = n - anchor
+    if lit_len >= 15u64 {
+        out.push(0xF0u8)
+        let r0 = lit_len - 15u64
+        let r = r0
+        while r >= 255u64 {
+            out.push(255u8)
+            r -= 255u64
+        }
+        out.push(r.to_u8())
+    } else {
+        out.push((lit_len << 4u64).to_u8())
+    }
+    let i = anchor
+    while i < n {
+        out.push(data[i])
+        i += 1u64
+    }
+}
+
+priv fn lz4_compress_block(data: [u8]) -> Vec<u8> {
+    let n = data.len()
+    let out: Vec<u8> = []
+    if n == 0u64 { return out }
+    let table: Vec<i32> = Vec.filled<i32>(16384u64, 0i32)
+    let anchor: u64 = 0
+    let pos: u64 = 0
+    let p = pos
+    let limit: u64 = if n > 12u64 { n - 12u64 } else { 0u64 }
+    while p < limit {
+        let seq = load_u32_le(data, p)
+        let hash64 = ((seq.to_u64() * 2654435761u64) >> 18u64) & 16383u64
+        let h = hash64
+        let entry = table[h]
+        table[h] = (p + 1u64).to_i32()
+        let matched = false
+        if entry > 0 {
+            let cand = (entry - 1).to_u64()
+            if p > cand && p - cand <= 65535u64 && load_u32_le(data, cand) == seq {
+                let max_match = if n > 5u64 && p < n - 5u64 { n - 5u64 - p } else { 0u64 }
+                let mlen: u64 = 4u64
+                while mlen < max_match && data[p + mlen] == data[cand + mlen] {
+                    mlen += 1u64
+                }
+                if mlen >= 4u64 && mlen <= max_match {
+                    lz4_emit_sequence(mut out, data, anchor, p, p - cand, mlen)
+                    let new_pos = p + mlen
+                    let fill = p + 1u64
+                    while fill < new_pos && fill < limit {
+                        let seq2 = load_u32_le(data, fill)
+                        let h2 = ((seq2.to_u64() * 2654435761u64) >> 18u64) & 16383u64
+                        table[h2] = (fill + 1u64).to_i32()
+                        fill += 1u64
+                    }
+                    anchor = new_pos
+                    p = new_pos
+                    matched = true
+                }
+            }
+        }
+        if !matched { p += 1u64 }
+    }
+    lz4_emit_last_literals(mut out, data, anchor, n)
+    out
+}
+
+priv fn lz4_compress_blocks(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n = data.len()
+    let at: u64 = 0
+    while at < n {
+        let end = if at + 65536u64 < n { at + 65536u64 } else { n }
+        let chunk = data[at..end]
+        let c = lz4_compress_block(chunk)
+        if c.len() >= chunk.len() {
+            lz4_write_block_header(mut out, 0x10u8, chunk.len(), chunk.len(), lz4_checksum(chunk))
+            for b in chunk { out.push(b) }
+        } else {
+            lz4_write_block_header(mut out, 0x20u8, c.len(), chunk.len(), lz4_checksum(chunk))
+            for b in c { out.push(b) }
+        }
+        at = end
+    }
+    lz4_write_block_header(mut out, 0x10u8, 0u64, 0u64, 0u32)
+    out
+}
+
 pub fn compress(c: Compression, data: [u8]) -> Vec<u8> fails { Error } {
     match c.base() {
         Compression.None | Compression.Uncompressed => {
@@ -252,9 +489,7 @@ pub fn compress(c: Compression, data: [u8]) -> Vec<u8> fails { Error } {
         }
         Compression.Gzip => std.compress.gzip.compress(data),
         Compression.Zlib => std.compress.deflate.deflate_zlib_level(data, 6u8),
-        Compression.Lz4 => {
-            fail bloodmca.Error.Bad { text: "lz4 compression is not supported for saving" }
-        }
+        Compression.Lz4 => lz4_compress_blocks(data),
         _ => fail bloodmca.Error.Bad { text: "unsupported compression" },
     }
 }
@@ -317,6 +552,88 @@ pub fn Region.from_bytes(location: Point2i, data: Vec<u8>) -> Region fails { Err
     reg
 }
 
+pub fn Region.from_bytes_with_sidecars(location: Point2i, data: Vec<u8>, sidecar_dir: str) -> Region needs { std.sys.Fs } fails { Error } {
+    if data.len() < HEADER_SIZE {
+        fail bloodmca.Error.Bad { text: "region file is shorter than its header" }
+    }
+    let reg = Region.empty(location)
+    reg.location = location
+    let i: u64 = 0
+    while i < 1024 {
+        let loc = load_u32_be(data, i * 4)
+        let ts = load_u32_be(data, 4096 + i * 4)
+        reg.timestamps[i] = ts
+        let sector = (loc >> 8).to_u64()
+        let count = (loc & 0xFF).to_u64()
+        if sector != 0 && count != 0 {
+            let start = sector * 4096
+            if start + 5 > data.len() {
+                reg.errors += 1
+            } else {
+                let length = load_u32_be(data, start).to_u64()
+                let ctype = Compression.from_byte(data[start + 4])
+                let rel = Point2i.from_chunk_index(i.to_i32())
+                if ctype.is_external() {
+                    let abs = location.region_to_chunk().add_p(rel)
+                    let path = std.path.join(sidecar_dir, mcc_file_name(abs))
+                    let raw: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+                        _ => {
+                            reg.errors += 1
+                            Vec.new<u8>()
+                        }
+                    }
+                    let nbt: Vec<u8> = try {
+                        decompress(ctype, raw)?
+                    } catch {
+                        _ => {
+                            reg.errors += 1
+                            Vec.new<u8>()
+                        }
+                    }
+                    let chunk = Chunk {
+                        location: rel,
+                        timestamp: ts,
+                        compression: ctype,
+                        data: nbt,
+                        compressed: raw.clone(),
+                        dirty: false,
+                    }
+                    reg.chunks[i] = Option.Some(chunk)
+                } else if length < 1 || start + 4 + length > data.len() {
+                    reg.errors += 1
+                } else {
+                    let raw_end = start + 4 + length
+                    let raw: Vec<u8> = Vec.with_capacity<u8>(length - 1)
+                    let p: u64 = start + 5
+                    while p < raw_end {
+                        raw.push(data[p])
+                        p += 1
+                    }
+                    let nbt: Vec<u8> = try {
+                        decompress(ctype, raw)?
+                    } catch {
+                        _ => {
+                            reg.errors += 1
+                            Vec.new<u8>()
+                        }
+                    }
+                    let chunk = Chunk {
+                        location: rel,
+                        timestamp: ts,
+                        compression: ctype,
+                        data: nbt,
+                        compressed: raw.clone(),
+                        dirty: false,
+                    }
+                    reg.chunks[i] = Option.Some(chunk)
+                }
+            }
+        }
+        i += 1
+    }
+    reg
+}
+
 pub fn Region.chunk(r: Region, index: u64) -> Option<Chunk> {
     r.chunks[index].clone()
 }
@@ -349,12 +666,18 @@ pub fn Region.to_bytes(r: Region) -> Vec<u8> fails { Error } {
     while idx < 1024 {
         match r.chunks[idx] {
             .Some(c) => {
-                let payload: Vec<u8> = if c.dirty || c.compression.is_external() {
-                    try { compress(.Zlib, c.data)? } catch { _ => c.compressed.clone() }
-                } else {
+                let base = c.compression.base()
+                let stored = !c.dirty && c.compressed.len() > 0
+                let payload: Vec<u8> = if stored {
                     c.compressed.clone()
+                } else {
+                    try { compress(base, c.data)? } catch { _ => c.compressed.clone() }
                 }
-                let ctype: Compression = if c.dirty || c.compression.is_external() { .Zlib } else { c.compression }
+                let ctype: Compression = if stored {
+                    if c.compression.is_external() { base } else { c.compression }
+                } else {
+                    base
+                }
                 let total = payload.len() + 1
                 let record_len = total + 4
                 let sectors = (record_len + 4095) / 4096
@@ -392,6 +715,10 @@ pub fn Region.to_bytes(r: Region) -> Vec<u8> fails { Error } {
 
 pub fn mca_file_name(r: Point2i) -> str {
     "r.${r.x}.${r.z}.mca".clone()
+}
+
+pub fn mcc_file_name(chunk: Point2i) -> str {
+    "c.${chunk.x}.${chunk.z}.mcc".clone()
 }
 
 pub fn parse_mca_file_name(name: str) -> Option<Point2i> {
@@ -434,4 +761,71 @@ test "zlib compression" {
     let z = compress(.Zlib, nbt)?
     let d = decompress(.Zlib, z)?
     assert d.len() == nbt.len()
+}
+
+test "lz4 checksum matches lz4-java" {
+    let data: Vec<u8> = Vec.filled<u8>(64u64, 0u8)
+    data[0] = 10u8
+    assert lz4_checksum(data) == 0x0430_359bu32
+}
+
+test "lz4 compression roundtrip" {
+    let repeated: Vec<u8> = []
+    let i: u64 = 0
+    while i < 70000u64 {
+        repeated.push(42u8)
+        i += 1
+    }
+    let enc = compress(.Lz4, repeated)?
+    assert enc.len() > 0
+    assert enc[0] == 76u8 && enc[1] == 90u8 && enc[2] == 52u8 && enc[3] == 66u8
+    assert enc.len() < repeated.len()
+    let dec = decompress(.Lz4, enc)?
+    assert dec.len() == repeated.len()
+    let j: u64 = 0
+    while j < dec.len() {
+        assert dec[j] == repeated[j]
+        j += 1
+    }
+    let varied: Vec<u8> = []
+    let k: u64 = 0
+    while k < 70000u64 {
+        varied.push((k % 251u64).to_u8())
+        k += 1
+    }
+    let enc2 = compress(.Lz4, varied)?
+    let dec2 = decompress(.Lz4, enc2)?
+    assert dec2.len() == varied.len()
+    let m: u64 = 0
+    while m < dec2.len() {
+        assert dec2[m] == varied[m]
+        m += 1
+    }
+}
+
+test "region saving keeps lz4" {
+    let r = Region.empty(Point2i.new(0, 0))
+    let nbt = bloodmca.write_root(bloodmca.Compound.new())
+    let c = Chunk {
+        location: Point2i.new(0, 0),
+        timestamp: 55u32,
+        compression: Compression.Lz4,
+        data: nbt.clone(),
+        compressed: [],
+        dirty: true,
+    }
+    r.chunks[0] = Option.Some(c)
+    let bytes = Region.to_bytes(r)?
+    let back = Region.from_bytes(Point2i.new(0, 0), bytes)?
+    assert back.count() == 1
+    let got: Chunk = Region.chunk(back, 0) ?? Chunk {
+        location: Point2i.new(0, 0),
+        timestamp: 0u32,
+        compression: Compression.None,
+        data: [],
+        compressed: [],
+        dirty: false,
+    }
+    assert got.compression == Compression.Lz4
+    assert got.data.len() == nbt.len()
 }

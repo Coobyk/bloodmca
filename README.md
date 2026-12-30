@@ -43,15 +43,19 @@ blood build bloodmca.main -o ./bloodmca
 
 # Export/delete/defragment
 ./bloodmca export-world worlds/demo export/ sel.csv
+./bloodmca import source-world worlds/demo sel.csv --overwrite
 ./bloodmca delete worlds/demo sel.csv --yes
 ./bloodmca defrag worlds/demo
 
-# Edit NBT in selected chunks
+# Edit NBT in selected chunks (typed or SNBT)
 ./bloodmca set worlds/demo sel.csv InhabitedTime long 0
 ./bloodmca set worlds/demo sel.csv Level.Status string full
+./bloodmca set worlds/demo sel.csv DataVersion snbt "3465"
 
-# Render an overlay
+# Overlay, localization, updater
 ./bloodmca overlay worlds/demo overlay.png InhabitedTime 0 1000000
+./bloodmca languages
+./bloodmca update-check release.json
 ```
 
 Every world command accepts `--dimension NAME` when a save contains more than one

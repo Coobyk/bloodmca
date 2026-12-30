@@ -57,6 +57,7 @@ pub fn save_selection(path: str, sel: Selection) needs { std.sys.Fs } fails { Er
 
 pub fn apply_filter_to_selection(w: World, mut sel: Selection, query: str) needs { std.sys.Fs } fails { Error } {
     let expr = parse(query)?
+    let ctx = FilterCtx.new(w.region_dir.clone(), kind_dir(w.clone(), "entities"))
     let regs = region_positions(w)
     for rp in regs {
         let reg = read_region(w.region_dir, rp)?
@@ -64,7 +65,7 @@ pub fn apply_filter_to_selection(w: World, mut sel: Selection, query: str) needs
         while i < 1024 {
             match reg.chunks[i] {
                 .Some(ch) => {
-                    if matches(expr.clone(), ch.clone()) {
+                    if matches_with_ctx(expr.clone(), ch.clone(), mut ctx) {
                         let c = Point2i.from_chunk_index(i.to_i32()).add_p(rp.region_to_chunk())
                         sel.add_chunk(c)
                     }
@@ -132,24 +133,19 @@ pub fn export_world(w: World, sel: Selection, out_dir: str) needs { std.sys.Fs }
 pub fn delete_chunks(w: World, sel: Selection) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     if sel.is_empty() { fail bloodmca.Error.Bad { text: "selection is empty" } }
     let stamp = backup_stamp()
-    let regs = region_positions(w)
+    let regs = scan_kind_regions(w.clone())
     for rp in regs {
         match sel.selected_chunks(rp) {
             .Some(cs) => {
                 if cs.is_empty() { continue }
-                let _ = backup_region(w.region_dir, rp, stamp)
-                let reg = read_region(w.region_dir, rp)?
-                let i: u64 = 0
-                while i < 1024 {
-                    if cs.get(i) { reg.chunks[i] = Option.None }
-                    i += 1
-                }
-                write_region(w.region_dir, reg)?
+                let _ = delete_from_kind(kind_dir(w.clone(), "region"), rp, cs.clone(), stamp)?
+                let _ = delete_from_kind(kind_dir(w.clone(), "poi"), rp, cs.clone(), stamp)?
+                let _ = delete_from_kind(kind_dir(w.clone(), "entities"), rp, cs.clone(), stamp)?
             }
             .None => {
-                let _ = backup_region(w.region_dir, rp, stamp)
-                let path = std.path.join(w.region_dir, mca_file_name(rp))
-                try { std.sys.Fs.remove(path)? } catch { _ => {} }
+                delete_whole_kind_region(kind_dir(w.clone(), "region"), rp, stamp)
+                delete_whole_kind_region(kind_dir(w.clone(), "poi"), rp, stamp)
+                delete_whole_kind_region(kind_dir(w.clone(), "entities"), rp, stamp)
             }
         }
     }
@@ -226,6 +222,8 @@ pub fn parse_value(kind: str, raw: str) -> Option<Tag> {
         .Some(Tag.String(raw.clone()))
     } else if k == "bool" || k == "boolean" {
         .Some(Tag.Byte(if raw == "true" || raw == "1" { 1i8 } else { 0i8 }))
+    } else if k == "snbt" {
+        try { Option.Some(parse_snbt(raw)?) } catch { _ => Option.None }
     } else { .None }
 }
 

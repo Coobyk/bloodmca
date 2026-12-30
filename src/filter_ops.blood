@@ -1,0 +1,196 @@
+namespace bloodmca
+
+pub struct FilterCtx {
+    pub region_dir: str,
+    pub entities_dir: str,
+    pub chunk_sets: Map<i64, Option<ChunkSet>>,
+    pub csvs: Map<str, Option<Selection>>,
+    pub player_sets: Map<str, Set<i64>>,
+}
+
+pub fn FilterCtx.new(region_dir: str, entities_dir: str) -> FilterCtx {
+    FilterCtx {
+        region_dir: region_dir.clone(),
+        entities_dir: entities_dir.clone(),
+        chunk_sets: Map.new<i64, Option<ChunkSet>>(),
+        csvs: Map.new<str, Option<Selection>>(),
+        player_sets: Map.new<str, Set<i64>>(),
+    }
+}
+
+fn u32_be_at(data: [u8], at: u64) -> u32 {
+    (data[at].to_u32() << 24) | (data[at + 1].to_u32() << 16) | (data[at + 2].to_u32() << 8) | data[at + 3].to_u32()
+}
+
+/// region file occupancy from the 8 KiB header (no chunk decompression).
+fn load_region_chunk_set(region_dir: str, reg: i64) -> Option<ChunkSet> needs { std.sys.Fs } {
+    let path = std.path.join(region_dir, mca_file_name(Point2i.from_long(reg)))
+    let bytes = try { std.sys.Fs.read(path)? } catch { _ => return .None }
+    let cs = ChunkSet.new()
+    let i: u64 = 0
+    while i < 1024 && (i * 4u64 + 4u64) <= bytes.len() {
+        if u32_be_at(bytes, i * 4u64) != 0u32 { cs.set(i) }
+        i += 1
+    }
+    .Some(cs)
+}
+
+pub fn FilterCtx.region_chunk_set(mut c: FilterCtx, reg: i64) -> Option<ChunkSet> needs { std.sys.Fs } {
+    if !c.chunk_sets.contains(reg) {
+        let cs: Option<ChunkSet> = if c.region_dir.len() == 0 { Option.None } else { load_region_chunk_set(c.region_dir.clone(), reg) }
+        let _ = c.chunk_sets.insert(reg, cs)
+    }
+    c.chunk_sets.lookup(reg) ?? Option.None
+}
+
+fn load_selection_file(path: str) -> Option<Selection> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return .None }
+    try { Option.Some(Selection.from_csv(text)?) } catch { _ => Option.None }
+}
+
+pub fn FilterCtx.csv_selection(mut c: FilterCtx, path: str) -> Option<Selection> needs { std.sys.Fs } {
+    if !c.csvs.contains(path) {
+        let sel = load_selection_file(path.clone())
+        let _ = c.csvs.insert(path.clone(), sel)
+    }
+    c.csvs.lookup(path) ?? Option.None
+}
+
+pub fn tag_as_f64(t: Tag) -> Option<f64> {
+    match t {
+        Tag.Byte(v) => .Some(v.to_f64()),
+        Tag.Short(v) => .Some(v.to_f64()),
+        Tag.Int(v) => .Some(v.to_f64()),
+        Tag.Long(v) => .Some(v.to_f64()),
+        Tag.Float(v) => .Some(v.to_f64()),
+        Tag.Double(v) => .Some(v),
+        _ => .None,
+    }
+}
+
+fn filter_names_eq(a: str, b: str) -> bool {
+    let aa = std.text.ascii_lower_str(a).replace("minecraft:", "")
+    let bb = std.text.ascii_lower_str(b).replace("minecraft:", "")
+    aa == bb
+}
+
+fn dimension_matches(dim: Option<Tag>, want: str) -> bool {
+    let want_num: Option<i64> = try { Option.Some(std.num.parse_i64(want.clone())?) } catch { _ => Option.None }
+    match dim {
+        .Some(t) => match t {
+            Tag.Int(v) => match want_num {
+                .Some(w) => w == v.to_i64(),
+                .None => false,
+            },
+            Tag.String(s) => {
+                let w = if want == "0" || want == "overworld" || want == "minecraft:overworld" {
+                    "minecraft:overworld".clone()
+                } else if want == "-1" || want == "the_nether" || want == "nether" || want == "minecraft:the_nether" {
+                    "minecraft:the_nether".clone()
+                } else if want == "1" || want == "the_end" || want == "end" || want == "minecraft:the_end" {
+                    "minecraft:the_end".clone()
+                } else { want.clone() }
+                filter_names_eq(s, w)
+            }
+            _ => want_num.is_none() && want.is_empty(),
+        },
+        .None => want_num.is_none() && want.is_empty(),
+    }
+}
+
+fn read_player_dat(bytes: Vec<u8>) -> Option<Compound> {
+    let gz = bytes.len() >= 2 && bytes[0] == 0x1fu8 && bytes[1] == 0x8bu8
+    let raw_opt: Option<Vec<u8>> = if gz {
+        try { Option.Some(std.compress.gzip.decompress(bytes, 512u64 * 1024u64 * 1024u64)?) } catch { _ => Option.None }
+    } else {
+        Option.Some(bytes.clone())
+    }
+    match raw_opt {
+        .Some(raw) => try { Option.Some(read_root(raw)?) } catch { _ => Option.None },
+        .None => Option.None,
+    }
+}
+
+fn read_player_fields(root: Compound, dimension: str, spawn: bool) -> Option<i64> {
+    if spawn {
+        let sx: Option<i64> = match root.get("SpawnX") { .Some(t) => t.as_i64(), .None => Option.None }
+        let sz: Option<i64> = match root.get("SpawnZ") { .Some(t) => t.as_i64(), .None => Option.None }
+        match (sx, sz) {
+            (.Some(x), .Some(z)) => {
+                if dimension_matches(root.get("SpawnDimension"), dimension.clone()) {
+                    let p = Point2i.new(x.to_i32(), z.to_i32())
+                    Option.Some(p.block_to_chunk().as_long())
+                } else { Option.None }
+            }
+            _ => Option.None,
+        }
+    } else {
+        let pos: Option<Vec<Tag>> = match root.get("Pos") { .Some(t) => t.as_list(), .None => Option.None }
+        let dim: Option<Tag> = match root.get("Dimension") { .Some(t) => Option.Some(t), .None => root.get("dimension") }
+        match pos {
+            .Some(l) => {
+                if l.len() < 3 { return .None }
+                let x = tag_as_f64(l[0]) ?? 0.0
+                let z = tag_as_f64(l[2]) ?? 0.0
+                if dimension_matches(dim, dimension.clone()) {
+                    let p = Point2i.new(x.to_i64().to_i32(), z.to_i64().to_i32())
+                    Option.Some(p.block_to_chunk().as_long())
+                } else { Option.None }
+            }
+            .None => Option.None,
+        }
+    }
+}
+
+fn load_player_chunks(dir: str, dimension: str, spawn: bool) -> Set<i64> needs { std.sys.Fs } {
+    let out = Set.new<i64>()
+    let entries = try { std.sys.Fs.list(dir)? } catch { _ => return out }
+    for e in entries {
+        if !e.name.ends_with(".dat") { continue }
+        let path = std.path.join(dir.clone(), e.name.clone())
+        let bytes = try { std.sys.Fs.read(path)? } catch { _ => continue }
+        match read_player_dat(bytes) {
+            .Some(root) => {
+                match read_player_fields(root, dimension.clone(), spawn) {
+                    .Some(l) => { let _ = out.insert(l) }
+                    .None => {}
+                }
+            }
+            .None => {}
+        }
+    }
+    out
+}
+
+pub fn FilterCtx.player_set(mut c: FilterCtx, dir: str, dimension: str, spawn: bool) -> Set<i64> needs { std.sys.Fs } {
+    let key = "${dir}:${dimension}:${spawn}"
+    if !c.player_sets.contains(key.clone()) {
+        let set = load_player_chunks(dir.clone(), dimension.clone(), spawn)
+        let _ = c.player_sets.insert(key.clone(), set)
+    }
+    c.player_sets.lookup(key) ?? Set.new<i64>()
+}
+
+test "filter ctx region chunk set" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodmca-filter-ctx")?
+        defer dir.close()?
+        let region_dir = std.path.join(dir.path(), "region")
+        std.sys.Fs.make_dir_all(region_dir.clone())?
+        let reg = Region.empty(Point2i.new(0, 0))
+        let c = Chunk {
+            location: Point2i.new(1, 0),
+            timestamp: 0u32,
+            compression: .Zlib,
+            data: [],
+            compressed: [],
+            dirty: false,
+        }
+        reg.chunks[1] = Option.Some(c)
+        write_region(region_dir.clone(), reg)?
+        let ctx = FilterCtx.new(region_dir, "")
+        let cs = ctx.region_chunk_set(Point2i.new(0, 0).as_long()) ?? ChunkSet.new()
+        assert cs.get(1)
+        assert !cs.get(0)
+    }
+}
