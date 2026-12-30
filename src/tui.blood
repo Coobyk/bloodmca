@@ -93,16 +93,31 @@ pub struct GridData {
     pub message: str,
     pub confirm: bool,
     pub help: bool,
+    pub overlay_metrics: Map<OverlayType, Map<i64, i64>>,
+    pub structures: Map<i64, Vec<str>>,
+    pub overlay: Option<OverlayType>,
+    pub overlay_min: i64,
+    pub overlay_max: i64,
+    pub lang: Language,
 }
 
-pub fn load_grid(w: World) -> GridData needs { std.sys.Fs, std.sys.Env } {
+pub fn load_grid(w: World, lang: Language) -> GridData needs { std.sys.Fs, std.sys.Env } {
     let colors = Map.new<i64, u32>()
+    let structures = Map.new<i64, Vec<str>>()
+    let overlay_metrics = Map.new<OverlayType, Map<i64, i64>>()
+    let types: Vec<OverlayType> = [
+        .InhabitedTime, .Timestamp, .LastUpdate, .DataVersion,
+        .EntityAmount, .TileEntityAmount, .BlockAmount, .SlimeChunks,
+    ]
+    for t in types.clone() {
+        let _ = overlay_metrics.insert(t, Map.new<i64, i64>())
+    }
     let table = ColorTable.load()
     let settings = RenderSettings.default()
     let regs = region_positions(w)
     for rp in regs {
-        let reg = try { read_region(w.region_dir, rp)? } catch { _ => Region.empty(rp) }
-        let tile = render_region(reg.chunks, table.clone(), settings.clone())
+        let reg = try { read_region(w.region_dir.clone(), rp)? } catch { _ => Region.empty(rp) }
+        let tile = render_region(reg.chunks.clone(), table.clone(), settings.clone())
         let i: u64 = 0
         while i < 1024 {
             let rel = Point2i.from_chunk_index(i.to_i32())
@@ -111,7 +126,26 @@ pub fn load_grid(w: World) -> GridData needs { std.sys.Fs, std.sys.Env } {
             let c = tile[py * 512u64 + px]
             let global = rel.add_p(rp.region_to_chunk())
             let _ = colors.insert(global.as_long(), c)
+            match reg.chunks[i] {
+                .Some(ch) => {
+                    for t in types.clone() {
+                        let m = overlay_metrics.lookup(t) ?? Map.new<i64, i64>()
+                        let o = Overlay.new(t)
+                        let v = o.metric(ch.clone(), global.clone())
+                        let _ = m.insert(global.as_long(), v)
+                        let _ = overlay_metrics.insert(t, m)
+                    }
+                }
+                .None => {}
+            }
             i += 1
+        }
+        let starts = region_structure_starts(reg)
+        for k in starts.keys_view() {
+            match starts.lookup(k) {
+                .Some(names) => { let _ = structures.insert(k, names) }
+                .None => {}
+            }
         }
     }
     let curx = 0i32
@@ -132,6 +166,12 @@ pub fn load_grid(w: World) -> GridData needs { std.sys.Fs, std.sys.Env } {
         message: "",
         confirm: false,
         help: false,
+        overlay_metrics: overlay_metrics,
+        structures: structures,
+        overlay: Option.None,
+        overlay_min: 0i64,
+        overlay_max: 0i64,
+        lang: lang.clone(),
     }
 }
 
@@ -149,8 +189,12 @@ fn draw(g: GridData, mut grid: terminal.Grid, world_path: str, dim: str) {
     let map_w = if w > 2 { w - 2 } else { 0 }
     let map_h = if h > 5 { h - 5 } else { 0 }
     let _ = tput(mut grid, 1, 0, w - 2, "bloodmca  ${world_path}", style(TEXT, BACK))
-    let sel = if g.selection.inverted { "inverted".clone() } else { "${g.selection.count()}" }
-    let _ = tput(mut grid, 1, 1, w - 2, "dim ${dim}  selected ${sel}  step ${g.step}  grid ${if g.grid { "on" } else { "off" }}", style(SOFT, BACK))
+    let sel = if g.selection.inverted { g.lang.get("selection.inverted") } else { "${g.selection.count()}" }
+    let overlay_label = match g.overlay {
+        .Some(t) => OverlayType.name(t),
+        .None => g.lang.get("overlay.off"),
+    }
+    let _ = tput(mut grid, 1, 1, w - 2, "${g.lang.get("tui.dim")} ${dim}  ${g.lang.get("tui.selected")} ${sel}  ${g.lang.get("tui.step")} ${g.step}  ${g.lang.get("tui.overlay")} ${overlay_label}", style(SOFT, BACK))
     let sy: u64 = 0
     while sy < map_h {
         let sx: u64 = 0
@@ -158,9 +202,24 @@ fn draw(g: GridData, mut grid: terminal.Grid, world_path: str, dim: str) {
             let cx = g.cam.x + sx.to_i32()
             let cz = g.cam.z + sy.to_i32()
             let key = Point2i.new(cx, cz).as_long()
-            let base = g.colors.lookup(key) ?? BACKGROUND
+            let base = match g.overlay {
+                .Some(t) => {
+                    let m = g.overlay_metrics.lookup(t) ?? Map.new<i64, i64>()
+                    let v = m.lookup(key) ?? 0i64
+                    let o = Overlay.new(t)
+                    o.min = g.overlay_min
+                    o.max = g.overlay_max
+                    let c = o.color_grade(v)
+                    if (c >> 24) != 0 { c } else { g.colors.lookup(key) ?? BACKGROUND }
+                }
+                .None => g.colors.lookup(key) ?? BACKGROUND,
+            }
             let selected = g.selection.is_chunk_selected(Point2i.new(cx, cz))
-            let ch = if selected { "▓" } else if g.grid && (cx & 31) == 0 && (cz & 31) == 0 { "┼" }
+            let has_structure = match g.structures.lookup(key) {
+                .Some(names) => names.len() > 0,
+                .None => false,
+            }
+            let ch = if selected { "▓" } else if has_structure { "◆" } else if g.grid && (cx & 31) == 0 && (cz & 31) == 0 { "┼" }
                 else if g.grid && (cx & 31) == 0 { "│" }
                 else if g.grid && (cz & 31) == 0 { "─" }
                 else { "█" }
@@ -176,21 +235,40 @@ fn draw(g: GridData, mut grid: terminal.Grid, world_path: str, dim: str) {
     let bx = x.to_i64() * 16i64
     let bz = z.to_i64() * 16i64
     let status = "${g.message}"
-    let _ = tput(mut grid, 1, h - 3, w - 2, "cursor chunk ${x},${z}  block ${bx},${bz}  ${status}", style(if g.message.len() > 0 { ACCENT } else { SOFT }, BACK))
+    let _ = tput(mut grid, 1, h - 3, w - 2, "${g.lang.get("tui.cursor")} ${x},${z}  ${g.lang.get("tui.block")} ${bx},${bz}  ${status}", style(if g.message.len() > 0 { ACCENT } else { SOFT }, BACK))
     if g.help {
-        let _ = tput(mut grid, 1, h - 2, w - 2, "arrows/hjkl move  space select  a all  i invert  c clear  e export  d delete  g grid  +/- step  ? help  q quit", style(SOFT, BACK))
+        let _ = tput(mut grid, 1, h - 2, w - 2, g.lang.get("tui.help"), style(SOFT, BACK))
     } else if g.confirm {
-        let _ = tput(mut grid, 1, h - 2, w - 2, "Delete selected chunks? Press y to confirm, n to cancel", style(ACCENT, BACK))
+        let _ = tput(mut grid, 1, h - 2, w - 2, g.lang.get("tui.confirm_delete"), style(ACCENT, BACK))
     } else {
-        let _ = tput(mut grid, 1, h - 2, w - 2, "? help  q quit  space select  e export  d delete", style(SOFT, BACK))
+        let _ = tput(mut grid, 1, h - 2, w - 2, g.lang.get("tui.footer"), style(SOFT, BACK))
     }
 }
 
-pub fn run_tui(w: World, world_path: str) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+fn overlay_bounds(g: GridData, t: OverlayType) -> (i64, i64) {
+    let m = g.overlay_metrics.lookup(t) ?? Map.new<i64, i64>()
+    let keys = m.keys_view()
+    if keys.len() == 0 { return (0i64, 1i64) }
+    let first = m.lookup(keys[0]) ?? 0i64
+    let lo = first
+    let hi = first
+    for k in keys {
+        let v = m.lookup(k) ?? 0i64
+        if v < lo { lo = v }
+        if v > hi { hi = v }
+    }
+    if hi <= lo { (lo, lo + 1i64) } else { (lo, hi) }
+}
+
+pub fn run_tui(w: World, world_path: str, lang: Language) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let t = Tui.open()
     defer t.close()
-    let g = load_grid(w.clone())
+    let g = load_grid(w.clone(), lang.clone())
     let dim = dimension_name(w.dimension.clone())
+    let overlay_order: Vec<OverlayType> = [
+        .InhabitedTime, .Timestamp, .LastUpdate, .DataVersion,
+        .EntityAmount, .TileEntityAmount, .BlockAmount, .SlimeChunks,
+    ]
     while true {
         t.begin()
         let cols = t.screen.grid.cols
@@ -205,16 +283,16 @@ pub fn run_tui(w: World, world_path: str) -> u8 needs { terminal.HostSys, std.os
                     if code == 'y' || code == 'Y' {
                         try {
                             delete_chunks(w.clone(), g.selection.clone())?
-                            g.message = "deleted selected chunks"
+                            g.message = g.lang.get("tui.deleted")
                         } catch {
                             e => { g.message = message(e) }
                         }
                         g.selection = Selection.new()
                     } else {
-                        g.message = "delete cancelled"
+                        g.message = g.lang.get("tui.delete_cancelled")
                     }
                 }
-                _ => { g.message = "delete cancelled" }
+                _ => { g.message = g.lang.get("tui.delete_cancelled") }
             }
             continue
         }
@@ -238,39 +316,69 @@ pub fn run_tui(w: World, world_path: str) -> u8 needs { terminal.HostSys, std.os
                 else if code == 'a' {
                     // whole-world selection: inverted with an empty exclusion set
                     g.selection = Selection.all()
-                    g.message = "selected everything"
+                    g.message = g.lang.get("tui.selected_all")
                 }
                 else if code == 'i' {
                     g.selection.invert_all()
-                    g.message = "selection inverted"
+                    g.message = g.lang.get("tui.inverted")
                 }
                 else if code == 'c' {
                     g.selection.clear()
-                    g.message = "selection cleared"
+                    g.message = g.lang.get("tui.cleared")
                 }
                 else if code == 'g' {
                     g.grid = !g.grid
                     g.message = ""
                 }
+                else if code == 'o' {
+                    match g.overlay {
+                        .None => {
+                            if overlay_order.len() > 0 {
+                                g.overlay = Option.Some(overlay_order[0])
+                                let b = overlay_bounds(g, overlay_order[0])
+                                g.overlay_min = b.0
+                                g.overlay_max = b.1
+                            }
+                        }
+                        .Some(cur) => {
+                            let at = overlay_order.len()
+                            let idx: u64 = 0
+                            while idx < overlay_order.len() {
+                                if overlay_order[idx] == cur { at = idx; break }
+                                idx += 1
+                            }
+                            if at + 1u64 < overlay_order.len() {
+                                let next = overlay_order[at + 1u64]
+                                g.overlay = Option.Some(next)
+                                let b = overlay_bounds(g, next)
+                                g.overlay_min = b.0
+                                g.overlay_max = b.1
+                            } else {
+                                g.overlay = Option.None
+                            }
+                        }
+                    }
+                    g.message = ""
+                }
                 else if code == '+' || code == '=' {
                     if g.step < 32 { g.step *= 2 }
-                    g.message = "step ${g.step}"
+                    g.message = "${g.lang.get("tui.step")} ${g.step}"
                 }
                 else if code == '-' {
                     if g.step > 1 { g.step /= 2 }
-                    g.message = "step ${g.step}"
+                    g.message = "${g.lang.get("tui.step")} ${g.step}"
                 }
                 else if code == 'e' {
                     let out = "bloodmca-selection.csv"
                     try {
                         save_selection(out.clone(), g.selection.clone())?
-                        g.message = "exported ${out}"
+                        g.message = "${g.lang.get("tui.exported")} ${out}"
                     } catch {
                         e => { g.message = message(e) }
                     }
                 }
                 else if code == 'd' {
-                    if g.selection.is_empty() { g.message = "selection is empty" }
+                    if g.selection.is_empty() { g.message = g.lang.get("selection.empty") }
                     else { g.confirm = true; g.message = "" }
                 }
                 else if code == '?' {

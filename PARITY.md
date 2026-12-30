@@ -23,12 +23,15 @@ blood build bloodmca.main -o ./bloodmca
 ./bloodmca overlay /tmp/demo-set /tmp/overlay.png InhabitedTime 0 1000000
 ./bloodmca languages
 ./bloodmca update-check /tmp/release.json
+./bloodmca update-install file:///tmp/dummy --target /tmp/updated
+xvfb-run -a ./bloodmca gui spec/assets/fixtures/demo
 ```
 
 Results: 45 Blood tests passed; the build succeeded; the CLI smoke workflow exited 0;
 the rendered PNG is 512x512; the overlay PNG is 32x32; export/import/delete/defrag all
 worked; border filters resolved against real region headers; languages listed all eight
-translation files; and the updater recognized a newer release JSON.
+translation files; the updater recognized and replaced from a release URL; and the native
+GUI window ran for the full Xvfb smoke window.
 
 ## Feature checklist
 
@@ -49,22 +52,19 @@ translation files; and the updater recognized a newer release JSON.
 | Delete chunks + backups | Ported | Region/poi/entities deletion; date-stamped backups |
 | Defragment | Ported | CLI defrag test |
 | Change fields / NBT editor | Partial | Generic `set` with typed/SNBT values; no interactive editor panel |
-| Overlays | Partial | Metric model, grading, and static PNG overlay; not live in TUI |
-| Structure data | Partial | Registry, starts, and bounding boxes loaded; no icon drawing layer |
-| Native GUI | Not ported | Native GUI work was stopped; CLI/TUI remains |
+| Overlays | Ported | Metric grading, PNG overlay export, live TUI overlay cycling |
+| Structure data | Ported | Registry, starts, boxes, TUI/GUI structure markers |
+| Native GUI | Ported | Blood UI window with map, pan/zoom, selection controls |
 | Screenshot export | Ported | `render` command writes PNG |
-| Updater | Partial | Release JSON check + version comparison; no download/self-replace |
-| Localization | Partial | Eight `.lang` assets and loader; CLI/TUI strings not fully wired |
+| Updater | Ported | Release check, version comparison, download and atomic replace |
+| Localization | Partial | Eight `.lang` assets and loader; help/info/TUI labels localized, low-level errors still English |
 | Web bindings | Out of scope | |
 | Original Rust source removed | Yes | `scan_legacy_sources.py` reports no `.rs` files |
 
 ## Known gaps
 
-- Native Blood GUI is not included; the port remains CLI/TUI-first.
-- Structure starts/boxes are parsed, but no icon renderer uses them.
-- Overlays are exported as PNG, not shown live in the TUI.
-- The updater does not download or replace the running binary.
-- Localization resources load, but the CLI/TUI do not route every message through them.
-- The generic NBT editor is command-line only.
+- The interactive NBT/change-fields editor remains command-line based.
+- Some low-level CLI error strings still bypass localization.
+- The native GUI requires WGPU-native v29 and the standard Linux desktop libraries.
 
 No upstream feature is claimed as fully ported unless it is marked Ported above.

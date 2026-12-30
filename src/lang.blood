@@ -17,7 +17,8 @@ fn load_lang_file(path: str) -> Map<str, str> needs { std.sys.Fs } {
         if trimmed.len() == 0 || trimmed.starts_with("#") { continue }
         let eq = try { trimmed.find("=")? } catch { _ => continue }
         let key = trimmed[0..eq].trim()
-        let value = trimmed[eq + 1u64..trimmed.len()].trim()
+        let raw = trimmed[eq + 1u64..trimmed.len()].trim()
+        let value = raw.replace("\\n", "\n").replace("\\t", "\t")
         if key.len() > 0 { let _ = out.insert(key.clone(), value.clone()) }
     }
     out
@@ -26,12 +27,17 @@ fn load_lang_file(path: str) -> Map<str, str> needs { std.sys.Fs } {
 pub fn Language.load(code: str) -> Language needs { std.sys.Fs, std.sys.Env } {
     let dir = lang_dir()
     let wanted = if code.len() == 0 { "en".clone() } else { code.clone() }
-    let path = std.path.join(dir.clone(), "${wanted}.lang")
-    let map = load_lang_file(path)
-    if map.len() == 0 && wanted != "en" {
-        map = load_lang_file(std.path.join(dir, "en.lang"))
+    let base = load_lang_file(std.path.join(dir.clone(), "en.lang"))
+    if wanted != "en" {
+        let over = load_lang_file(std.path.join(dir, "${wanted}.lang"))
+        for k in over.keys_view() {
+            match over.lookup(k) {
+                .Some(v) => { let _ = base.insert(k.clone(), v) }
+                .None => {}
+            }
+        }
     }
-    Language { code: wanted, messages: map }
+    Language { code: wanted, messages: base }
 }
 
 pub fn Language.get(l: Language, key: str) -> str {

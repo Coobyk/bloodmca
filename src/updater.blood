@@ -71,6 +71,38 @@ pub fn check_release_json(current: str, json: str) -> Option<UpdateInfo> {
     check_update(current, tag, url)
 }
 
+pub fn download_and_replace(url: str, target: str) needs { std.sys.Process, std.sys.Fs, std.os.Libc } fails { Error } {
+    let dest = if target.len() > 0 {
+        target.clone()
+    } else {
+        try { std.os.self_path()? } catch { _ => fail bloodmca.Error.Io { text: "could not resolve the running executable" } }
+    }
+    let tmp = "${dest}.download"
+    let curl = std.sys.command("curl")
+    std.sys.arg(mut curl, "-fL")
+    std.sys.arg(mut curl, "-o")
+    std.sys.arg(mut curl, tmp.clone())
+    std.sys.arg(mut curl, url)
+    let curl_ok = try { std.sys.Process.run_status(curl)?.status is std.sys.Exit.Code { code: 0 } } catch { _ => false }
+    if !curl_ok {
+        let _ = try { std.sys.Fs.remove(tmp)?; true } catch { _ => false }
+        fail bloodmca.Error.Io { text: "could not download the update" }
+    }
+    let chmod = std.sys.command("chmod")
+    std.sys.arg(mut chmod, "+x")
+    std.sys.arg(mut chmod, tmp.clone())
+    let _ = try { std.sys.Process.run_status(chmod)?; true } catch { _ => false }
+    let mv = std.sys.command("mv")
+    std.sys.arg(mut mv, "-f")
+    std.sys.arg(mut mv, tmp.clone())
+    std.sys.arg(mut mv, dest.clone())
+    let mv_ok = try { std.sys.Process.run_status(mv)?.status is std.sys.Exit.Code { code: 0 } } catch { _ => false }
+    if !mv_ok {
+        let _ = try { std.sys.Fs.remove(tmp)?; true } catch { _ => false }
+        fail bloodmca.Error.Io { text: "could not replace ${dest}" }
+    }
+}
+
 test "updater version comparison" {
     assert is_newer("0.2.0", "0.3.0")
     assert is_newer("v0.2.0", "v0.2.1")

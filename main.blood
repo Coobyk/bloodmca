@@ -18,6 +18,7 @@ Usage:
   bloodmca overlay <world> <out.png> <type> <min> <max> [--dimension NAME]
   bloodmca defrag <world> [--dimension NAME]
   bloodmca tui <world> [--dimension NAME]
+  bloodmca gui <world> [--dimension NAME]
   bloodmca languages
   bloodmca update-check <release.json>
   bloodmca version
@@ -28,6 +29,8 @@ priv struct Options {
     pub dimension: str,
     pub source_dimension: str,
     pub dest_dimension: str,
+    pub lang_code: str,
+    pub target: str,
     pub filter: str,
     pub out: str,
     pub selection: str,
@@ -51,6 +54,8 @@ priv fn parse_args(args: Vec<str>) -> Options {
         dimension: "",
         source_dimension: "",
         dest_dimension: "",
+        lang_code: "en",
+        target: "",
         filter: "",
         out: "",
         selection: "",
@@ -73,6 +78,12 @@ priv fn parse_args(args: Vec<str>) -> Options {
             opt.dest_dimension = args[i].clone()
         } else if a == "--overwrite" {
             opt.overwrite = true
+        } else if a == "--lang" && i + 1 < args.len() {
+            i += 1
+            opt.lang_code = args[i].clone()
+        } else if a == "--target" && i + 1 < args.len() {
+            i += 1
+            opt.target = args[i].clone()
         } else if a == "--filter" && i + 1 < args.len() {
             i += 1
             opt.filter = args[i].clone()
@@ -118,9 +129,10 @@ priv fn build_selection(w: World, opt: Options) -> Selection needs { std.sys.Fs 
     sel
 }
 
-priv fn run(opt: Options) -> u8 needs { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+priv fn run(opt: Options) -> u8 needs { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, ui.WindowHost } {
+    let lang = Language.load(opt.lang_code.clone())
     if opt.args.len() == 0 {
-        let _ = try { std.sys.Stdio.write_out(HELP)?; true } catch { _ => false }
+        let _ = try { std.sys.Stdio.write_out(lang.get("cli.help"))?; true } catch { _ => false }
         return 2
     }
     let command = opt.args[0].clone()
@@ -129,7 +141,7 @@ priv fn run(opt: Options) -> u8 needs { std.sys.Host, terminal.HostSys, std.os.L
         return 0
     }
     if command == "help" || command == "--help" || command == "-h" {
-        let _ = try { std.sys.Stdio.write_out(HELP)?; true } catch { _ => false }
+        let _ = try { std.sys.Stdio.write_out(lang.get("cli.help"))?; true } catch { _ => false }
         return 0
     }
     if command == "languages" {
@@ -142,12 +154,20 @@ priv fn run(opt: Options) -> u8 needs { std.sys.Host, terminal.HostSys, std.os.L
         let json = try { std.sys.Fs.read_text(opt.args[1].clone())? } catch { _ => return fail_line("could not read release JSON") }
         match check_release_json(VERSION, json) {
             .Some(u) => {
-                let _ = try { std.sys.Stdio.write_out("update available: ${u.latest}\n${u.url}\n")?; true } catch { _ => false }
+                let text = "${lang.get("cli.update_available")}: ${u.latest}\n${u.url}\n"
+                let _ = try { std.sys.Stdio.write_out(text)?; true } catch { _ => false }
             }
             .None => {
-                let _ = try { std.sys.Stdio.write_out("bloodmca ${VERSION} is up to date\n")?; true } catch { _ => false }
+                let text = "bloodmca ${VERSION} ${lang.get("cli.up_to_date")}\n"
+                let _ = try { std.sys.Stdio.write_out(text)?; true } catch { _ => false }
             }
         }
+        return 0
+    }
+    if command == "update-install" {
+        if opt.args.len() < 2 { return usage_error("update-install needs a download URL") }
+        try { download_and_replace(opt.args[1].clone(), opt.target.clone())? } catch { e => return fail_line(message(e)) }
+        let _ = try { std.sys.Stdio.write_out("${lang.get("cli.update_available")}\n")?; true } catch { _ => false }
         return 0
     }
     if command == "import" {
@@ -158,10 +178,11 @@ priv fn run(opt: Options) -> u8 needs { std.sys.Host, terminal.HostSys, std.os.L
         let dst = try { open_world(opt.args[2].clone(), ddim)? } catch { e => return fail_line(message(e)) }
         let sel = try { load_selection(opt.args[3].clone())? } catch { e => return fail_line(message(e)) }
         let report = try { import_chunks(src, dst, sel, opt.overwrite)? } catch { e => return fail_line(message(e)) }
-        let _ = try { std.sys.Stdio.write_out("imported ${report.imported} chunk(s), skipped ${report.skipped}, wrote ${report.regions_written} region file(s)\n")?; true } catch { _ => false }
+        let text = "${lang.get("cli.imported")} ${report.imported} ${lang.get("cli.chunk_count")}, ${lang.get("cli.skipped")} ${report.skipped}, ${lang.get("cli.regions_written")} ${report.regions_written} ${lang.get("cli.region_files")}\n"
+        let _ = try { std.sys.Stdio.write_out(text)?; true } catch { _ => false }
         return 0
     }
-    let need_world = command == "info" || command == "render" || command == "selection" || command == "filter" || command == "export-world" || command == "delete" || command == "set" || command == "overlay" || command == "defrag" || command == "tui"
+    let need_world = command == "info" || command == "render" || command == "selection" || command == "filter" || command == "export-world" || command == "delete" || command == "set" || command == "overlay" || command == "defrag" || command == "tui" || command == "gui"
     if !need_world { return usage_error("unknown command '${command}'") }
     if opt.args.len() < 2 { return usage_error("${command} needs a world directory") }
     let world_path = opt.args[1].clone()
@@ -173,7 +194,7 @@ priv fn run(opt: Options) -> u8 needs { std.sys.Host, terminal.HostSys, std.os.L
     }
 
     if command == "info" {
-        try { info(w)? } catch { e => return fail_line(message(e)) }
+        try { info(w, lang.clone())? } catch { e => return fail_line(message(e)) }
         return 0
     }
     if command == "render" {
@@ -189,7 +210,8 @@ priv fn run(opt: Options) -> u8 needs { std.sys.Host, terminal.HostSys, std.os.L
         if opt.args.len() < 6 { return usage_error("set needs a selection CSV, path, type and value") }
         let sel = try { load_selection(opt.args[2].clone())? } catch { e => return fail_line(message(e)) }
         let changed = try { set_chunk_field(w, sel, opt.args[3].clone(), opt.args[4].clone(), opt.args[5].clone())? } catch { e => return fail_line(message(e)) }
-        let _ = try { std.sys.Stdio.write_out("changed ${changed} chunk(s)\n")?; true } catch { _ => false }
+        let text = "${lang.get("cli.changed")} ${changed} ${lang.get("cli.chunk_count")}\n"
+        let _ = try { std.sys.Stdio.write_out(text)?; true } catch { _ => false }
         return 0
     }
     if command == "overlay" {
@@ -231,7 +253,10 @@ priv fn run(opt: Options) -> u8 needs { std.sys.Host, terminal.HostSys, std.os.L
         return 0
     }
     if command == "tui" {
-        return run_tui(w, world_path)
+        return run_tui(w, world_path, lang.clone())
+    }
+    if command == "gui" {
+        return run_gui(world_path, opt.dimension.clone(), opt.lang_code.clone())
     }
     0
 }
@@ -247,7 +272,7 @@ priv fn usage_error(msg: str) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    provide { std.sys.Host, terminal.HostSys, ui.WindowHost, std.os.Libc, std.os.ExitCleanup } {
         let raw = std.os.args()
         let opt = parse_args(raw)
         run(opt)

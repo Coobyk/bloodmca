@@ -33,17 +33,18 @@ pub fn region_positions(w: World) -> Vec<Point2i> needs { std.sys.Fs } {
     scan_regions(w.region_dir)
 }
 
-pub fn info(w: World) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
+pub fn info(w: World, lang: Language) needs { std.sys.Fs, std.sys.Stdio } fails { Error } {
     let regs = region_positions(w)
     let chunks: u64 = 0
     for p in regs.clone() {
-        let r_opt: Option<Region> = try { Option.Some(read_region(w.region_dir, p)?) } catch { _ => Option.None }
+        let r_opt: Option<Region> = try { Option.Some(read_region(w.region_dir.clone(), p)?) } catch { _ => Option.None }
         match r_opt {
             .Some(r) => { chunks += r.count() }
             .None => {}
         }
     }
-    let _ = try { std.sys.Stdio.write_out("world: ${w.root}\ndimension: ${w.dimension}\nregions: ${regs.len()}\nchunks: ${chunks}\n")?; true } catch { _ => false }
+    let text = "${lang.get("cli.world")}: ${w.root}\n${lang.get("cli.dimension")}: ${w.dimension}\n${lang.get("cli.regions")}: ${regs.len()}\n${lang.get("cli.chunks")}: ${chunks}\n"
+    let _ = try { std.sys.Stdio.write_out(text)?; true } catch { _ => false }
 }
 
 pub fn load_selection(path: str) -> Selection needs { std.sys.Fs } fails { Error } {

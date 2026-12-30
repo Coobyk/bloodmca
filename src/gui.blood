@@ -1,0 +1,130 @@
+namespace bloodmca
+
+@derive(Copy, Eq)
+pub enum GuiMsg {
+    Left,
+    Right,
+    Up,
+    Down,
+    ZoomIn,
+    ZoomOut,
+    Select,
+    SelectAll,
+    Invert,
+    Clear,
+    Quit,
+}
+
+pub struct GuiState {
+    pub world: World,
+    pub grid: GridData,
+    pub zoom: i32,
+    pub lang: Language,
+}
+
+fn gui_rgb(hex: u32) -> ui.Color {
+    ui.Color.from_rgb(hex, 1.0)
+}
+
+fn gui_quad(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    let a = ui.canvas.Pt.new(x, y)
+    let b = ui.canvas.Pt.new(x + w, y)
+    let q = ui.canvas.Pt.new(x + w, y + h)
+    let d = ui.canvas.Pt.new(x, y + h)
+    c.tri_solid(a, b, q, ink, 0u32)
+    c.tri_solid(a, q, d, ink, 0u32)
+}
+
+fn gui_recenter(g: GuiState) -> Point2i {
+    let cols = 800.0f32 / g.zoom.to_f32()
+    let rows = 600.0f32 / g.zoom.to_f32()
+    Point2i.new(g.grid.cursor.x - (cols / 2.0).to_i32(), g.grid.cursor.z - (rows / 2.0).to_i32())
+}
+
+pub fn gui_draw(s: GuiState, mut v: ui.View<GuiMsg>) {
+    let sel = if s.grid.selection.inverted { s.lang.get("selection.inverted") } else { "${s.grid.selection.count()}" }
+    let status = "${s.lang.get("tui.cursor")} ${s.grid.cursor.x},${s.grid.cursor.z}   ${s.lang.get("tui.selected")} ${sel}   ${s.lang.get("tui.step")} ${s.zoom}"
+    v.col("root", ui.Box { gap: 8.0, pad: ui.Insets.all(10.0) }, |mut v| {
+        v.text("title", "bloodmca  ${s.world.root}", ui.StyleId.none())
+        v.row("tools", ui.Box { gap: 8.0 }, |mut v| {
+            v.button("select", "Select chunk", .Select)
+            v.button("all", "Select all", .SelectAll)
+            v.button("invert", "Invert", .Invert)
+            v.button("clear", "Clear", .Clear)
+            v.button("zoomin", "+", .ZoomIn)
+            v.button("zoomout", "-", .ZoomOut)
+            v.button("quit", "Quit", .Quit)
+        })
+        v.canvas("map", ui.Size { w: 800.0, h: 600.0 }, |mut c, _t| {
+            let cell = s.zoom.to_f32()
+            let cols = (800.0f32 / cell).to_i32()
+            let rows = (600.0f32 / cell).to_i32()
+            let ox = s.grid.cursor.x - cols / 2
+            let oz = s.grid.cursor.z - rows / 2
+            let z: i32 = 0
+            while z < rows {
+                let x: i32 = 0
+                while x < cols {
+                    let cx = ox + x
+                    let cz = oz + z
+                    let key = Point2i.new(cx, cz).as_long()
+                    let color = s.grid.colors.lookup(key) ?? BACKGROUND
+                    let selected = s.grid.selection.is_chunk_selected(Point2i.new(cx, cz))
+                    let has_structure = match s.grid.structures.lookup(key) {
+                        .Some(names) => names.len() > 0,
+                        .None => false,
+                    }
+                    let px = x.to_f32() * cell
+                    let py = z.to_f32() * cell
+                    let base = gui_rgb(color & 0xFFFFFF)
+                    gui_quad(mut c, px, py, cell, cell, base)
+                    if selected {
+                        gui_quad(mut c, px + 1.0, py + 1.0, cell - 2.0, cell - 2.0, gui_rgb(0xF28C28))
+                    }
+                    if has_structure {
+                        let r = cell * 0.22
+                        gui_quad(mut c, px + cell * 0.5 - r, py + cell * 0.5 - r, r * 2.0, r * 2.0, gui_rgb(0xFFFFFF))
+                    }
+                    x += 1
+                }
+                z += 1
+            }
+        })
+        v.text("status", status, ui.StyleId.none())
+    })
+    v.key(ui.KeyIn.Char { ch: 'a' }, ui.Mods {}, .Left)
+    v.key(ui.KeyIn.Char { ch: 'd' }, ui.Mods {}, .Right)
+    v.key(ui.KeyIn.Char { ch: 'w' }, ui.Mods {}, .Up)
+    v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods {}, .Down)
+    v.key(ui.KeyIn.Char { ch: ' ' }, ui.Mods {}, .Select)
+    v.key(ui.KeyIn.Char { ch: '+' }, ui.Mods {}, .ZoomIn)
+    v.key(ui.KeyIn.Char { ch: '-' }, ui.Mods {}, .ZoomOut)
+}
+
+pub fn gui_on(mut s: GuiState, move msg: GuiMsg, mut cmds: ui.Cmds<GuiMsg>) {
+    match msg {
+        .Left => { s.grid.cursor.x -= 1; s.grid.cam = gui_recenter(s) }
+        .Right => { s.grid.cursor.x += 1; s.grid.cam = gui_recenter(s) }
+        .Up => { s.grid.cursor.z -= 1; s.grid.cam = gui_recenter(s) }
+        .Down => { s.grid.cursor.z += 1; s.grid.cam = gui_recenter(s) }
+        .ZoomIn => { if s.zoom < 48 { s.zoom += 4 } }
+        .ZoomOut => { if s.zoom > 4 { s.zoom -= 4 } }
+        .Select => {
+            let p = Point2i.new(s.grid.cursor.x, s.grid.cursor.z)
+            if s.grid.selection.is_chunk_selected(p) { s.grid.selection.remove_chunk(p) }
+            else { s.grid.selection.add_chunk(p) }
+        }
+        .SelectAll => { s.grid.selection = Selection.all() }
+        .Invert => { s.grid.selection.invert_all() }
+        .Clear => { s.grid.selection.clear() }
+        .Quit => { cmds.quit() }
+    }
+}
+
+pub fn run_gui(world_path: str, dimension: str, lang_code: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env } {
+    let lang = Language.load(lang_code)
+    let w = try { open_world(world_path, dimension)? } catch { _ => return 1 }
+    let grid = load_grid(w.clone(), lang.clone())
+    let state = GuiState { world: w, grid: grid, zoom: 16, lang: lang }
+    ui.app.run("bloodmca", 840.0, 700.0, state, gui_draw, gui_on)
+}

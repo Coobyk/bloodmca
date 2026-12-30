@@ -18,6 +18,8 @@ A Minecraft region/chunk map editor rewritten in [Blood](https://blood-lang.org)
 - Delete chunks and defragment regions, creating backups first.
 - Render a whole world to PNG, or render a metric overlay.
 - Interactive terminal map with selection, export, and delete flow.
+- Native Blood GUI with a chunk map, keyboard pan/zoom, selection controls, live overlays,
+  and structure markers.
 
 ## Build
 
@@ -35,6 +37,7 @@ blood build bloodmca.main -o ./bloodmca
 ./bloodmca info worlds/demo
 ./bloodmca render worlds/demo map.png
 ./bloodmca tui worlds/demo
+./bloodmca gui worlds/demo
 
 # Build a selection CSV
 ./bloodmca selection worlds/demo sel.csv --chunk 0,0 --chunk 1,1
@@ -70,9 +73,11 @@ after confirmation, `g` toggles the region grid, `+`/`-` changes movement step,
 
 ## Differences from the original
 
-The original Rust application is a native GPUI desktop GUI. This port is terminal-first:
-it keeps the Anvil/NBT/render/selection/export domain model and exposes it through a
-scriptable CLI and TUI. See [PARITY.md](PARITY.md) for the full checklist and known gaps.
+The original Rust application is a GPUI desktop GUI. This port provides both a native
+Blood GUI and a terminal-first CLI/TUI, sharing the same Anvil/NBT/render/selection/export
+domain model. The native GUI needs optional WGPU-native v29/Linux desktop libraries; the
+CLI and TUI have no such runtime requirement. See [PARITY.md](PARITY.md) for the full
+checklist and known gaps.
 
 ## License
 
