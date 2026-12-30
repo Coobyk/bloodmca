@@ -6,7 +6,7 @@ const SOFT: u32 = 0x9A9A98
 const ACCENT: u32 = 0xF28C28
 
 @derive(Copy)
-pub enum Key { None, Up, Down, Left, Right, Enter, Escape, Quit, Char { code: u32 } }
+pub enum Key { None, Up, Down, Left, Right, Enter, Escape, Backspace, Quit, Char { code: u32 } }
 
 pub struct Tui {
     pub host: terminal.Host,
@@ -63,6 +63,7 @@ pub fn Tui.key(mut t: Tui, wait_ms: u64) -> Key needs { terminal.HostSys, std.os
                     if code == terminal.KEY_RIGHT { return .Right }
                     if code == terminal.KEY_ENTER { return .Enter }
                     if code == terminal.KEY_ESCAPE { return .Escape }
+                    if code == terminal.KEY_BACKSPACE { return .Backspace }
                     if code == 'q' || code == 'Q' { return .Quit }
                     if code >= 32 && code < 0x11_0000 { return .Char { code: code } }
                 }
@@ -260,6 +261,163 @@ fn overlay_bounds(g: GridData, t: OverlayType) -> (i64, i64) {
     if hi <= lo { (lo, lo + 1i64) } else { (lo, hi) }
 }
 
+fn char_text(code: u32) -> str {
+    if code >= 32 && code < 127 {
+        let bs: Vec<u8> = [code.to_u8()]
+        try { std.text.from_utf8(bs)? } catch { _ => "".clone() }
+    } else { "".clone() }
+}
+
+fn flatten_tree(c: Compound, prefix: str, mut out: Vec<(str, str)>) {
+    for (k, t) in c.entries {
+        let path = if prefix.len() == 0 { k.clone() } else { "${prefix}.${k}" }
+        match t {
+            Tag.Compound(child) => flatten_tree(child, path, mut out),
+            Tag.List(v) => out.push((path, "[${v.len()} items]")),
+            Tag.ByteArray(v) => out.push((path, "[${v.len()} bytes]")),
+            Tag.IntArray(v) => out.push((path, "[${v.len()} ints]")),
+            Tag.LongArray(v) => out.push((path, "[${v.len()} longs]")),
+            _ => out.push((path, to_snbt(t.clone()))),
+        }
+    }
+}
+
+fn draw_nbt_editor(mut grid: terminal.Grid, chunk: Point2i, items: Vec<(str, str)>, cursor: u64, editing: bool, input: str, message: str) {
+    let w = grid.cols
+    let h = grid.rows
+    let _ = tput(mut grid, 1, 0, w - 2, "NBT editor  chunk ${chunk.x},${chunk.z}", style(TEXT, BACK))
+    let rows = if h > 6 { h - 6 } else { 0 }
+    let offset = if cursor >= rows { cursor - rows + 1u64 } else { 0u64 }
+    let y: u64 = 2
+    let i: u64 = 0
+    while i < rows && offset + i < items.len() {
+        let item = items[offset + i].clone()
+        let on = offset + i == cursor
+        let line = "${item.0} = ${item.1}"
+        let st = if on { style(ACCENT, 0x262626) } else { style(SOFT, BACK) }
+        let _ = tput(mut grid, 1, y + i, w - 2, line, st)
+        i += 1
+    }
+    if editing {
+        let _ = tput(mut grid, 1, h - 3, w - 2, "edit ${items[cursor].0} = ${input}", style(ACCENT, BACK))
+    } else if message.len() > 0 {
+        let _ = tput(mut grid, 1, h - 3, w - 2, message, style(ACCENT, BACK))
+    }
+    let _ = tput(mut grid, 1, h - 1, w - 2, "enter edit  s save  esc back  up/down move", style(SOFT, BACK))
+}
+
+pub fn run_nbt_editor(mut t: Tui, w: World, chunk: Point2i, lang: Language) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let rp = chunk.chunk_to_region()
+    let rel = chunk.as_relative_chunk()
+    let idx = rel.as_chunk_index()
+    let reg = try { read_region(w.region_dir.clone(), rp)? } catch { _ => Region.empty(rp) }
+    let chunk_opt = reg.chunks[idx]
+    let root: Option<Compound> = match chunk_opt {
+        .Some(ch) => try { Option.Some(read_root(ch.data.clone())?) } catch { _ => Option.None },
+        .None => Option.None,
+    }
+    let root_ok = match root {
+        .Some(r) => r,
+        .None => {
+            t.begin()
+            let _ = tput(mut t.screen.grid, 1, 0, t.screen.grid.cols - 2, lang.get("nbt.no_chunk"), style(ACCENT, BACK))
+            t.show()
+            let _ = t.key(1500u64)
+            return
+        }
+    }
+    let root_data = root_ok
+    let items_list: Vec<(str, str)> = []
+    flatten_tree(root_data.clone(), "", mut items_list)
+    let items = items_list
+    let cursor: u64 = 0
+    let editing = false
+    let input = ""
+    let message = ""
+    let dirty = false
+    while true {
+        t.begin()
+        draw_nbt_editor(mut t.screen.grid, chunk, items.clone(), cursor, editing, input.clone(), message.clone())
+        t.show()
+        let k = t.key(250u64)
+        if editing {
+            match k {
+                .Enter => {
+                    let tag: Option<Tag> = try { Option.Some(parse_snbt(input.clone())?) } catch { _ => Option.None }
+                    match tag {
+                        .Some(v) => {
+                            if set_path(mut root_data, items[cursor].0.clone(), v) {
+                                dirty = true
+                                message = lang.get("nbt.updated")
+                            } else {
+                                message = lang.get("nbt.write_failed")
+                            }
+                        }
+                        .None => { message = lang.get("nbt.invalid") }
+                    }
+                    editing = false
+                }
+                .Escape => { editing = false }
+                .Backspace => {
+                    if input.len() > 0 { input = input[0..input.len() - 1u64].clone() }
+                }
+                .Char { code } => {
+                    let s = char_text(code)
+                    if s.len() > 0 { input.push(s) }
+                }
+                _ => {}
+            }
+            continue
+        }
+        match k {
+            .Quit | .Escape => { return }
+            .Up => { if cursor > 0 { cursor -= 1 } }
+            .Down => { if cursor + 1u64 < items.len() { cursor += 1 } }
+            .Char { code: 'e' } => {
+                if items.len() > 0 {
+                    editing = true
+                    input = items[cursor].1.clone()
+                    message = ""
+                }
+            }
+            .Char { code: 's' } => {
+                if dirty {
+                    let working_reg = try { read_region(w.region_dir.clone(), rp)? } catch { _ => Region.empty(rp) }
+                    let ch = match working_reg.chunks[idx] {
+                        .Some(c) => c.clone(),
+                        .None => Chunk { location: rel, timestamp: 0u32, compression: .Zlib, data: [], compressed: [], dirty: false },
+                    }
+                    let c = ch.clone()
+                    c.data = write_root(root_data.clone())
+                    c.dirty = true
+                    working_reg.chunks[idx] = Option.Some(c)
+                    let stamp = backup_stamp()
+                    let _ = backup_region(w.region_dir.clone(), rp, stamp)
+                    try { write_region(w.region_dir.clone(), working_reg)? } catch { _ => {} }
+                    message = lang.get("nbt.saved")
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+test "flatten nbt tree" {
+    let c = Compound.new()
+    c.set("DataVersion", Tag.Int(3465))
+    let level = Compound.new()
+    level.set("Status", Tag.String("minecraft:full"))
+    c.set("Level", Tag.Compound(level))
+    let out: Vec<(str, str)> = []
+    flatten_tree(c, "", mut out)
+    assert out.len() == 2
+    let found = false
+    for item in out {
+        if item.0 == "Level.Status" && item.1 == "\"minecraft:full\"" { found = true }
+    }
+    assert found
+}
+
 pub fn run_tui(w: World, world_path: str, lang: Language) -> u8 needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let t = Tui.open()
     defer t.close()
@@ -376,6 +534,10 @@ pub fn run_tui(w: World, world_path: str, lang: Language) -> u8 needs { terminal
                     } catch {
                         e => { g.message = message(e) }
                     }
+                }
+                else if code == 'n' {
+                    run_nbt_editor(mut t, w.clone(), Point2i.new(g.cursor.x, g.cursor.z), g.lang.clone())
+                    g.message = ""
                 }
                 else if code == 'd' {
                     if g.selection.is_empty() { g.message = g.lang.get("selection.empty") }

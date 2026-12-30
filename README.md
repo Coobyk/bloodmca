@@ -68,8 +68,9 @@ dimension. Run `./bloodmca --help` for the command list.
 
 `arrows`/`h j k l` move, `space` selects, `a` selects everything, `i` inverts,
 `c` clears, `e` exports the selection to `bloodmca-selection.csv`, `d` deletes
-after confirmation, `g` toggles the region grid, `+`/`-` changes movement step,
-`?` shows help, and `q` quits.
+after confirmation, `g` toggles the region grid, `o` cycles live overlays,
+`n` opens the interactive NBT tree editor (`enter` edits, `s` saves), `+`/`-`
+changes movement step, `?` shows help, and `q` quits.
 
 ## Differences from the original
 

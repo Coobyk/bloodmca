@@ -27,11 +27,12 @@ blood build bloodmca.main -o ./bloodmca
 xvfb-run -a ./bloodmca gui spec/assets/fixtures/demo
 ```
 
-Results: 45 Blood tests passed; the build succeeded; the CLI smoke workflow exited 0;
+Results: 46 Blood tests passed; the build succeeded; the CLI smoke workflow exited 0;
 the rendered PNG is 512x512; the overlay PNG is 32x32; export/import/delete/defrag all
 worked; border filters resolved against real region headers; languages listed all eight
-translation files; the updater recognized and replaced from a release URL; and the native
-GUI window ran for the full Xvfb smoke window.
+translation files; the updater recognized and replaced from a release URL; the native
+GUI window ran for the full Xvfb smoke window; and the interactive TUI NBT editor saved
+a changed `DataVersion` (verified by the follow-up filter).
 
 ## Feature checklist
 
@@ -51,20 +52,19 @@ GUI window ran for the full Xvfb smoke window.
 | Import chunks between worlds | Ported | Regions/poi/entities imported with backup and overwrite option |
 | Delete chunks + backups | Ported | Region/poi/entities deletion; date-stamped backups |
 | Defragment | Ported | CLI defrag test |
-| Change fields / NBT editor | Partial | Generic `set` with typed/SNBT values; no interactive editor panel |
+| Change fields / NBT editor | Ported | Interactive TUI NBT tree editor (edit + save with backup); CLI `set` with typed/SNBT values |
 | Overlays | Ported | Metric grading, PNG overlay export, live TUI overlay cycling |
 | Structure data | Ported | Registry, starts, boxes, TUI/GUI structure markers |
 | Native GUI | Ported | Blood UI window with map, pan/zoom, selection controls |
 | Screenshot export | Ported | `render` command writes PNG |
 | Updater | Ported | Release check, version comparison, download and atomic replace |
-| Localization | Partial | Eight `.lang` assets and loader; help/info/TUI labels localized, low-level errors still English |
+| Localization | Ported | Eight `.lang` assets, English fallback, localized CLI help/usage/TUI labels |
 | Web bindings | Out of scope | |
 | Original Rust source removed | Yes | `scan_legacy_sources.py` reports no `.rs` files |
 
 ## Known gaps
 
-- The interactive NBT/change-fields editor remains command-line based.
-- Some low-level CLI error strings still bypass localization.
 - The native GUI requires WGPU-native v29 and the standard Linux desktop libraries.
+- Deep module-level error details are still English; the CLI prefix and command messages are localized.
 
 No upstream feature is claimed as fully ported unless it is marked Ported above.

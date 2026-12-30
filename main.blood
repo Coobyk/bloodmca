@@ -150,8 +150,8 @@ priv fn run(opt: Options) -> u8 needs { std.sys.Host, terminal.HostSys, std.os.L
         return 0
     }
     if command == "update-check" {
-        if opt.args.len() < 2 { return usage_error("update-check needs a release JSON file") }
-        let json = try { std.sys.Fs.read_text(opt.args[1].clone())? } catch { _ => return fail_line("could not read release JSON") }
+        if opt.args.len() < 2 { return usage_error(lang.clone(), lang.get("cli.update_check_needs")) }
+        let json = try { std.sys.Fs.read_text(opt.args[1].clone())? } catch { _ => return fail_line(lang.clone(), lang.get("cli.release_read_failed")) }
         match check_release_json(VERSION, json) {
             .Some(u) => {
                 let text = "${lang.get("cli.update_available")}: ${u.latest}\n${u.url}\n"
@@ -165,91 +165,91 @@ priv fn run(opt: Options) -> u8 needs { std.sys.Host, terminal.HostSys, std.os.L
         return 0
     }
     if command == "update-install" {
-        if opt.args.len() < 2 { return usage_error("update-install needs a download URL") }
-        try { download_and_replace(opt.args[1].clone(), opt.target.clone())? } catch { e => return fail_line(message(e)) }
+        if opt.args.len() < 2 { return usage_error(lang.clone(), lang.get("cli.update_install_needs")) }
+        try { download_and_replace(opt.args[1].clone(), opt.target.clone())? } catch { e => return fail_line(lang.clone(), message(e)) }
         let _ = try { std.sys.Stdio.write_out("${lang.get("cli.update_available")}\n")?; true } catch { _ => false }
         return 0
     }
     if command == "import" {
-        if opt.args.len() < 4 { return usage_error("import needs source world, destination world, and selection CSV") }
+        if opt.args.len() < 4 { return usage_error(lang.clone(), lang.get("cli.import_needs")) }
         let sdim = if opt.source_dimension.len() > 0 { opt.source_dimension.clone() } else { opt.dimension.clone() }
         let ddim = if opt.dest_dimension.len() > 0 { opt.dest_dimension.clone() } else { opt.dimension.clone() }
-        let src = try { open_world(opt.args[1].clone(), sdim)? } catch { e => return fail_line(message(e)) }
-        let dst = try { open_world(opt.args[2].clone(), ddim)? } catch { e => return fail_line(message(e)) }
-        let sel = try { load_selection(opt.args[3].clone())? } catch { e => return fail_line(message(e)) }
-        let report = try { import_chunks(src, dst, sel, opt.overwrite)? } catch { e => return fail_line(message(e)) }
+        let src = try { open_world(opt.args[1].clone(), sdim)? } catch { e => return fail_line(lang.clone(), message(e)) }
+        let dst = try { open_world(opt.args[2].clone(), ddim)? } catch { e => return fail_line(lang.clone(), message(e)) }
+        let sel = try { load_selection(opt.args[3].clone())? } catch { e => return fail_line(lang.clone(), message(e)) }
+        let report = try { import_chunks(src, dst, sel, opt.overwrite)? } catch { e => return fail_line(lang.clone(), message(e)) }
         let text = "${lang.get("cli.imported")} ${report.imported} ${lang.get("cli.chunk_count")}, ${lang.get("cli.skipped")} ${report.skipped}, ${lang.get("cli.regions_written")} ${report.regions_written} ${lang.get("cli.region_files")}\n"
         let _ = try { std.sys.Stdio.write_out(text)?; true } catch { _ => false }
         return 0
     }
     let need_world = command == "info" || command == "render" || command == "selection" || command == "filter" || command == "export-world" || command == "delete" || command == "set" || command == "overlay" || command == "defrag" || command == "tui" || command == "gui"
-    if !need_world { return usage_error("unknown command '${command}'") }
-    if opt.args.len() < 2 { return usage_error("${command} needs a world directory") }
+    if !need_world { return usage_error(lang.clone(), "${lang.get("cli.unknown")} '${command}'") }
+    if opt.args.len() < 2 { return usage_error(lang.clone(), "${command} ${lang.get("cli.needs_world")}") }
     let world_path = opt.args[1].clone()
 
     let w = try {
         open_world(world_path.clone(), opt.dimension.clone())?
     } catch {
-        e => return fail_line(message(e))
+        e => return fail_line(lang.clone(), message(e))
     }
 
     if command == "info" {
-        try { info(w, lang.clone())? } catch { e => return fail_line(message(e)) }
+        try { info(w, lang.clone())? } catch { e => return fail_line(lang.clone(), message(e)) }
         return 0
     }
     if command == "render" {
-        if opt.args.len() < 3 { return usage_error("render needs an output PNG") }
-        try { render_world(w, opt.args[2].clone())? } catch { e => return fail_line(message(e)) }
+        if opt.args.len() < 3 { return usage_error(lang.clone(), lang.get("cli.render_needs")) }
+        try { render_world(w, opt.args[2].clone())? } catch { e => return fail_line(lang.clone(), message(e)) }
         return 0
     }
     if command == "defrag" {
-        try { defragment(w)? } catch { e => return fail_line(message(e)) }
+        try { defragment(w)? } catch { e => return fail_line(lang.clone(), message(e)) }
         return 0
     }
     if command == "set" {
-        if opt.args.len() < 6 { return usage_error("set needs a selection CSV, path, type and value") }
-        let sel = try { load_selection(opt.args[2].clone())? } catch { e => return fail_line(message(e)) }
-        let changed = try { set_chunk_field(w, sel, opt.args[3].clone(), opt.args[4].clone(), opt.args[5].clone())? } catch { e => return fail_line(message(e)) }
+        if opt.args.len() < 6 { return usage_error(lang.clone(), lang.get("cli.set_needs")) }
+        let sel = try { load_selection(opt.args[2].clone())? } catch { e => return fail_line(lang.clone(), message(e)) }
+        let changed = try { set_chunk_field(w, sel, opt.args[3].clone(), opt.args[4].clone(), opt.args[5].clone())? } catch { e => return fail_line(lang.clone(), message(e)) }
         let text = "${lang.get("cli.changed")} ${changed} ${lang.get("cli.chunk_count")}\n"
         let _ = try { std.sys.Stdio.write_out(text)?; true } catch { _ => false }
         return 0
     }
     if command == "overlay" {
-        if opt.args.len() < 6 { return usage_error("overlay needs an output PNG, type, min and max") }
-        let min = try { std.num.parse_i64(opt.args[4].clone())? } catch { _ => return fail_line("invalid overlay min") }
-        let max = try { std.num.parse_i64(opt.args[5].clone())? } catch { _ => return fail_line("invalid overlay max") }
-        try { render_overlay(w, opt.args[2].clone(), opt.args[3].clone(), min, max)? } catch { e => return fail_line(message(e)) }
+        if opt.args.len() < 6 { return usage_error(lang.clone(), lang.get("cli.overlay_needs")) }
+        let min = try { std.num.parse_i64(opt.args[4].clone())? } catch { _ => return fail_line(lang.clone(), lang.get("cli.overlay_min_bad")) }
+        let max = try { std.num.parse_i64(opt.args[5].clone())? } catch { _ => return fail_line(lang.clone(), lang.get("cli.overlay_max_bad")) }
+        try { render_overlay(w, opt.args[2].clone(), opt.args[3].clone(), min, max)? } catch { e => return fail_line(lang.clone(), message(e)) }
         return 0
     }
     if command == "filter" {
-        if opt.args.len() < 3 { return usage_error("filter needs a query") }
+        if opt.args.len() < 3 { return usage_error(lang.clone(), lang.get("cli.filter_needs")) }
         let sel = Selection.new()
-        try { apply_filter_to_selection(w, mut sel, opt.args[2].clone())? } catch { e => return fail_line(message(e)) }
+        try { apply_filter_to_selection(w, mut sel, opt.args[2].clone())? } catch { e => return fail_line(lang.clone(), message(e)) }
         let csv = sel.to_csv()
         if opt.out.len() > 0 {
-            try { save_selection(opt.out.clone(), sel)? } catch { e => return fail_line(message(e)) }
+            try { save_selection(opt.out.clone(), sel)? } catch { e => return fail_line(lang.clone(), message(e)) }
         } else {
             let _ = try { std.sys.Stdio.write_out(csv)?; true } catch { _ => false }
         }
         return 0
     }
     if command == "selection" {
-        if opt.args.len() < 3 { return usage_error("selection needs an output CSV path") }
-        let sel = try { build_selection(w.clone(), opt.clone())? } catch { e => return fail_line(message(e)) }
-        try { save_selection(opt.args[2].clone(), sel)? } catch { e => return fail_line(message(e)) }
+        if opt.args.len() < 3 { return usage_error(lang.clone(), lang.get("cli.selection_needs")) }
+        let sel = try { build_selection(w.clone(), opt.clone())? } catch { e => return fail_line(lang.clone(), message(e)) }
+        try { save_selection(opt.args[2].clone(), sel)? } catch { e => return fail_line(lang.clone(), message(e)) }
         return 0
     }
     if command == "export-world" {
-        if opt.args.len() < 4 { return usage_error("export-world needs an output directory and selection CSV") }
-        let sel = try { load_selection(opt.args[3].clone())? } catch { e => return fail_line(message(e)) }
-        try { export_world(w, sel, opt.args[2].clone())? } catch { e => return fail_line(message(e)) }
+        if opt.args.len() < 4 { return usage_error(lang.clone(), lang.get("cli.export_needs")) }
+        let sel = try { load_selection(opt.args[3].clone())? } catch { e => return fail_line(lang.clone(), message(e)) }
+        try { export_world(w, sel, opt.args[2].clone())? } catch { e => return fail_line(lang.clone(), message(e)) }
         return 0
     }
     if command == "delete" {
-        if opt.args.len() < 3 { return usage_error("delete needs a selection CSV") }
-        if !opt.yes { return fail_line("refusing to delete chunks without --yes") }
-        let sel = try { load_selection(opt.args[2].clone())? } catch { e => return fail_line(message(e)) }
-        try { delete_chunks(w, sel)? } catch { e => return fail_line(message(e)) }
+        if opt.args.len() < 3 { return usage_error(lang.clone(), lang.get("cli.delete_needs")) }
+        if !opt.yes { return fail_line(lang.clone(), lang.get("cli.delete_refused")) }
+        let sel = try { load_selection(opt.args[2].clone())? } catch { e => return fail_line(lang.clone(), message(e)) }
+        try { delete_chunks(w, sel)? } catch { e => return fail_line(lang.clone(), message(e)) }
         return 0
     }
     if command == "tui" {
@@ -261,13 +261,13 @@ priv fn run(opt: Options) -> u8 needs { std.sys.Host, terminal.HostSys, std.os.L
     0
 }
 
-priv fn fail_line(msg: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("bloodmca: ${msg}")
+priv fn fail_line(lang: Language, msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("${lang.get("cli.error")}: ${msg}")
     1
 }
 
-priv fn usage_error(msg: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("bloodmca: ${msg}\nTry: bloodmca --help")
+priv fn usage_error(lang: Language, msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("${lang.get("cli.error")}: ${msg}\n${lang.get("cli.try")}")
     2
 }
 
