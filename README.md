@@ -18,8 +18,7 @@ A Minecraft region/chunk map editor rewritten in [Blood](https://blood-lang.org)
 - Delete chunks and defragment regions, creating backups first.
 - Render a whole world to PNG, or render a metric overlay.
 - Interactive terminal map with selection, export, and delete flow.
-- Native Blood GUI with a chunk map, keyboard pan/zoom, selection controls, live overlays,
-  and structure markers.
+- Native Blood GUI showing the full Xaero-style rendered map, with menu/status chrome.
 
 ## Build
 

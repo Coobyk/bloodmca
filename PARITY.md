@@ -32,7 +32,8 @@ the rendered PNG is 512x512; the overlay PNG is 32x32; export/import/delete/defr
 worked; border filters resolved against real region headers; languages listed all eight
 translation files; the updater recognized and replaced from a release URL; the native
 GUI window ran for the full Xvfb smoke window; and the interactive TUI NBT editor saved
-a changed `DataVersion` (verified by the follow-up filter).
+a changed `DataVersion` (verified by the follow-up filter). The Xaero surface renderer
+was also compared against the original Rust renderer on the same 32x32 demo region.
 
 ## Feature checklist
 
@@ -43,7 +44,7 @@ a changed `DataVersion` (verified by the follow-up filter).
 | Compression 0-4 + external `.mcc` | Ported | gzip/zlib/uncompressed/LZ4 decode + LZ4 write; sidecar reading; tests |
 | NBT binary codec | Ported | Round-trip test covers all tag kinds |
 | SNBT text codec | Ported | Writer/parser tests; usable through `set <path> snbt <value>` |
-| Region rendering | Ported | Block palette decoding, tinting, water blending, height shading |
+| Region rendering | Ported | Xaero overlay/stacking, terrain heights, glow, water depth, and north-west slope shading |
 | Version-specific color/heightmap configs | Ported | `src/colors.blood`; mapping resources for 1.9 through 26.x |
 | Selection model and CSV | Ported | Unit tests; CLI export/import |
 | Inverted selection | Ported | Set algebra unit tests |
@@ -55,7 +56,7 @@ a changed `DataVersion` (verified by the follow-up filter).
 | Change fields / NBT editor | Ported | Interactive TUI NBT tree editor (edit + save with backup); CLI `set` with typed/SNBT values |
 | Overlays | Ported | Metric grading, PNG overlay export, live TUI overlay cycling |
 | Structure data | Ported | Registry, starts, boxes, TUI/GUI structure markers |
-| Native GUI | Ported | Blood UI window with map, pan/zoom, selection controls |
+| Native GUI | Ported | Blood UI window with the full rendered map image, menu/toolbar chrome, and status bar |
 | Screenshot export | Ported | `render` command writes PNG |
 | Updater | Ported | Release check, version comparison, download and atomic replace |
 | Localization | Ported | Eight `.lang` assets, English fallback, localized CLI help/usage/TUI labels |

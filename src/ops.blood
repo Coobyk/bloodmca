@@ -160,7 +160,7 @@ pub fn defragment(w: World) needs { std.sys.Fs } fails { Error } {
     }
 }
 
-pub fn render_world(w: World, out_png: str) needs { std.sys.Fs, std.sys.Env } fails { Error } {
+pub fn world_image(w: World) -> (Vec<u32>, u64, u64) needs { std.sys.Fs, std.sys.Env } fails { Error } {
     let regs = region_positions(w)
     if regs.len() == 0 { fail bloodmca.Error.NotFound { text: "no regions to render" } }
     let minx = regs[0].x
@@ -180,9 +180,12 @@ pub fn render_world(w: World, out_png: str) needs { std.sys.Fs, std.sys.Env } fa
     let pixels: Vec<u32> = Vec.filled<u32>(width * height, BACKGROUND)
     let colors = ColorTable.load()
     let settings = RenderSettings.default()
+    let dname = std.text.ascii_lower_str(dimension_name(w.dimension.clone()))
+    if dname.contains("nether") || dname == "dim-1" { settings.dim = .Nether }
+    else if dname.contains("end") || dname == "dim1" { settings.dim = .End }
     for rp in regs {
-        let reg = read_region(w.region_dir, rp)?
-        let tile = render_region(reg.chunks, colors.clone(), settings.clone())
+        let reg = read_region(w.region_dir.clone(), rp)?
+        let tile = render_region(reg.chunks, colors.clone(), settings)
         let ox = (rp.x - minx).to_u64() * 512u64
         let oy = (rp.z - minz).to_u64() * 512u64
         let y: u64 = 0
@@ -195,7 +198,12 @@ pub fn render_world(w: World, out_png: str) needs { std.sys.Fs, std.sys.Env } fa
             y += 1
         }
     }
-    let png = write_png(pixels, width, height)
+    (pixels, width, height)
+}
+
+pub fn render_world(w: World, out_png: str) needs { std.sys.Fs, std.sys.Env } fails { Error } {
+    let img = world_image(w)?
+    let png = write_png(img.0, img.1, img.2)
     try { std.sys.Fs.write_atomic(out_png, png)? } catch { _ => fail bloodmca.Error.Io { text: "could not write ${out_png}" } }
 }
 

@@ -41,10 +41,64 @@ pub struct StateColors {
     pub states: Map<str, BlockColor>,
 }
 
+pub struct XaeroMeta {
+    pub alpha: u8,
+    pub opacity: u8,
+    pub glow: bool,
+    pub overlay: bool,
+    pub water: bool,
+    pub invis: bool,
+    pub short: bool,
+    pub short_if: Vec<(str, str)>,
+    pub short_in: Vec<(str, Vec<str>)>,
+}
+
+pub fn XaeroMeta.empty() -> XaeroMeta {
+    XaeroMeta {
+        alpha: 255u8,
+        opacity: 0u8,
+        glow: false,
+        overlay: false,
+        water: false,
+        invis: false,
+        short: false,
+        short_if: [],
+        short_in: [],
+    }
+}
+
+pub fn XaeroMeta.is_short(m: XaeroMeta, props: Option<Compound>) -> bool {
+    if m.short { return true }
+    if m.short_if.len() == 0 && m.short_in.len() == 0 { return false }
+    match props {
+        .Some(p) => {
+            for (k, v) in m.short_if {
+                match p.get(k) {
+                    .Some(Tag.String(s)) => { if s != v { return false } }
+                    _ => { return false }
+                }
+            }
+            for (k, vs) in m.short_in {
+                match p.get(k) {
+                    .Some(Tag.String(s)) => {
+                        let ok = false
+                        for v in vs.clone() { if s == v { ok = true; break } }
+                        if !ok { return false }
+                    }
+                    _ => { return false }
+                }
+            }
+            true
+        }
+        .None => false,
+    }
+}
+
 pub struct ColorConfig {
     pub states: Map<str, Map<str, u64>>,
     pub colors: Map<str, StateColors>,
     pub tints: Map<str, Vec<u32>>,
+    pub meta: Map<str, XaeroMeta>,
     pub heuristic_tints: bool,
 }
 
@@ -242,8 +296,107 @@ pub fn ColorConfig.empty(heuristic: bool) -> ColorConfig {
         states: Map.new<str, Map<str, u64>>(),
         colors: Map.new<str, StateColors>(),
         tints: Map.new<str, Vec<u32>>(),
+        meta: Map.new<str, XaeroMeta>(),
         heuristic_tints: heuristic,
     }
+}
+
+pub fn ColorConfig.meta_for(cfg: ColorConfig, name: str) -> XaeroMeta {
+    match cfg.meta.lookup(name) {
+        .Some(m) => m,
+        .None => XaeroMeta.empty(),
+    }
+}
+
+fn json_bool(v: std.json.Value) -> bool {
+    match v {
+        std.json.Value.Bool { value } => value,
+        _ => false,
+    }
+}
+
+fn parse_string_map(v: std.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    match v {
+        std.json.Value.Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                match values[i].clone() {
+                    std.json.Value.Str { value } => out.push((keys[i].clone(), value)),
+                    _ => {}
+                }
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn parse_string_list_map(v: std.json.Value) -> Vec<(str, Vec<str>)> {
+    let out: Vec<(str, Vec<str>)> = []
+    match v {
+        std.json.Value.Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                let items: Vec<str> = []
+                match values[i].clone() {
+                    std.json.Value.List { items: xs } => {
+                        let j: u64 = 0
+                        while j < xs.len() {
+                            match xs[j].clone() {
+                                std.json.Value.Str { value } => items.push(value),
+                                _ => {}
+                            }
+                            j += 1
+                        }
+                    }
+                    _ => {}
+                }
+                out.push((keys[i].clone(), items))
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn parse_xaero_meta(v: std.json.Value) -> XaeroMeta {
+    let m = XaeroMeta.empty()
+    match v {
+        std.json.Value.Object { keys, values } => {
+            let i: u64 = 0
+            while i < keys.len() {
+                let k = keys[i].clone()
+                let val = values[i].clone()
+                if k == "a" { m.alpha = (json_u64_number(val) ?? 255u64).to_u8() }
+                else if k == "op" { m.opacity = (json_u64_number(val) ?? 0u64).to_u8() }
+                else if k == "glow" { m.glow = json_bool(val) }
+                else if k == "ov" {
+                    match val {
+                        std.json.Value.Null => { m.overlay = false }
+                        _ => { m.overlay = true }
+                    }
+                }
+                else if k == "water" { m.water = json_bool(val) }
+                else if k == "invis" { m.invis = json_bool(val) }
+                else if k == "short" { m.short = json_bool(val) }
+                else if k == "short_if" { m.short_if = parse_string_map(val) }
+                else if k == "short_in" { m.short_in = parse_string_list_map(val) }
+                else if k == "short_layers" {
+                    let n = json_u64_number(val) ?? 0u64
+                    let layers: Vec<str> = []
+                    let j: u64 = 1
+                    while j <= n { layers.push("${j}"); j += 1 }
+                    m.short_in.push(("layers".clone(), layers))
+                }
+                i += 1
+            }
+        }
+        _ => {}
+    }
+    m
 }
 
 pub fn ColorConfig.load_path(path: str, heuristic: bool) -> ColorConfig needs { std.sys.Fs } {
@@ -268,6 +421,16 @@ pub fn ColorConfig.load_path(path: str, heuristic: bool) -> ColorConfig needs { 
     match json_get(root.clone(), "tints") {
         .Some(v) => cfg.tints = parse_tints(v),
         .None => {}
+    }
+    match json_get(root.clone(), "xaero_meta") {
+        .Some(std.json.Value.Object { keys, values }) => {
+            let i: u64 = 0
+            while i < keys.len() {
+                let _ = cfg.meta.insert(keys[i].clone(), parse_xaero_meta(values[i].clone()))
+                i += 1
+            }
+        }
+        _ => {}
     }
     cfg
 }

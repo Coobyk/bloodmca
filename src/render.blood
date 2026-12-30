@@ -41,36 +41,71 @@ fn palette_entry_name(tag: Tag) -> str {
     }
 }
 
+pub const X_INVIS: u8 = 1
+pub const X_OVERLAY: u8 = 2
+pub const X_GLOW: u8 = 4
+pub const X_SHORT: u8 = 8
+pub const X_AIR: u8 = 16
+pub const X_WATER: u8 = 32
+pub const X_WATERLOGGED: u8 = 64
+
 pub struct PaletteBlock {
     pub name: str,
     pub state: str,
     pub xstate: str,
+    pub xflags: u8,
+    pub xalpha: u8,
+    pub xop: u8,
+    pub rgb: u32,
 }
 
 fn empty_block() -> PaletteBlock {
-    PaletteBlock { name: "".clone(), state: "".clone(), xstate: "".clone() }
+    PaletteBlock { name: "".clone(), state: "".clone(), xstate: "".clone(), xflags: 0u8, xalpha: 255u8, xop: 0u8, rgb: 0u32 }
 }
 
-fn palette_entry_block(tag: Tag, states: Map<str, Map<str, u64>>, xstates: Map<str, Map<str, u64>>) -> PaletteBlock {
+fn palette_entry_block(tag: Tag, props_cfg: ColorConfig, xstates: Map<str, Map<str, u64>>, colors: ColorTable, biome: str) -> PaletteBlock {
     let name = palette_entry_name(tag.clone())
     let state = "".clone()
     let xstate = "".clone()
-    match tag {
+    let meta = props_cfg.meta_for(name.clone())
+    let props: Option<Compound> = match tag {
         Tag.Compound(c) => match c.get("Properties") {
-            .Some(Tag.Compound(props)) => {
-                state = state_key(states, Option.Some(props.clone()))
-                xstate = state_key(xstates, Option.Some(props))
-            }
+            .Some(Tag.Compound(p)) => Option.Some(p),
+            _ => Option.None,
+        },
+        _ => Option.None,
+    }
+    state = state_key(props_cfg.states.clone(), props)
+    xstate = state_key(xstates, props.clone())
+    let flags = 0u8
+    if meta.invis { flags |= X_INVIS }
+    if meta.overlay { flags |= X_OVERLAY }
+    if meta.glow { flags |= X_GLOW }
+    if meta.is_short(props.clone()) { flags |= X_SHORT }
+    if is_air_name(name.clone()) { flags |= X_AIR }
+    if meta.water || is_water(name.clone()) { flags |= X_WATER }
+    match props.clone() {
+        .Some(p) => match p.get("waterlogged") {
+            .Some(Tag.String(s)) => { if s == "true" { flags |= X_WATERLOGGED } }
             _ => {}
         },
-        _ => {}
+        .None => {}
     }
-    PaletteBlock { name: name, state: state, xstate: xstate }
+    PaletteBlock {
+        name: name,
+        state: state,
+        xstate: xstate,
+        xflags: flags,
+        xalpha: meta.alpha,
+        xop: if meta.opacity > 15u8 { 15u8 } else { meta.opacity },
+        rgb: colors.resolve(props_cfg, name, state, xstate, biome),
+    }
 }
 
 struct SectionData {
     pub y: i32,
-    pub blocks: Vec<PaletteBlock>,
+    pub pal: Vec<PaletteBlock>,
+    pub indices: Vec<u32>,
 }
 
 priv fn packed_bits(data: Vec<i64>) -> u64 {
@@ -104,18 +139,18 @@ fn read_packed(data: Vec<i64>, spanning: bool, bits: u64, index: u64) -> u64 {
     }
 }
 
-fn decode_section(section: Compound, dv: i32, states: Map<str, Map<str, u64>>, xstates: Map<str, Map<str, u64>>) -> SectionData {
+fn decode_section(section: Compound, dv: i32, cfg: ColorConfig, xstates: Map<str, Map<str, u64>>, colors: ColorTable, biome: str) -> SectionData {
     let y = match section.get("Y") {
         .Some(t) => t.as_i32() ?? 0,
         .None => 0,
     }
-    let blocks: Vec<PaletteBlock> = Vec.with_capacity<PaletteBlock>(4096)
+    let indices: Vec<u32> = Vec.with_capacity<u32>(4096)
     let pal: Vec<PaletteBlock> = []
     let data_long: Vec<i64> = []
     match tag_compound(section.clone(), "block_states") {
         .Some(bs) => {
             match tag_list(bs.clone(), "palette") {
-                .Some(p) => { for t in p { pal.push(palette_entry_block(t.clone(), states, xstates)) } }
+                .Some(p) => { for t in p { pal.push(palette_entry_block(t.clone(), cfg.clone(), xstates.clone(), colors.clone(), biome.clone())) } }
                 .None => {}
             }
             match bs.get("data") {
@@ -127,7 +162,7 @@ fn decode_section(section: Compound, dv: i32, states: Map<str, Map<str, u64>>, x
     }
     if pal.len() == 0 {
         match tag_list(section.clone(), "Palette") {
-            .Some(p) => { for t in p { pal.push(palette_entry_block(t.clone(), states, xstates)) } }
+            .Some(p) => { for t in p { pal.push(palette_entry_block(t.clone(), cfg.clone(), xstates.clone(), colors.clone(), biome.clone())) } }
             .None => {}
         }
         match section.get("BlockStates") {
@@ -137,7 +172,7 @@ fn decode_section(section: Compound, dv: i32, states: Map<str, Map<str, u64>>, x
     }
     if pal.len() == 0 {
         match tag_list(section.clone(), "palette") {
-            .Some(p) => { for t in p { pal.push(palette_entry_block(t.clone(), states, xstates)) } }
+            .Some(p) => { for t in p { pal.push(palette_entry_block(t.clone(), cfg.clone(), xstates.clone(), colors.clone(), biome.clone())) } }
             .None => {}
         }
         match section.get("data") {
@@ -146,26 +181,26 @@ fn decode_section(section: Compound, dv: i32, states: Map<str, Map<str, u64>>, x
         }
     }
     if pal.len() == 0 {
+        pal.push(empty_block())
         let i: u64 = 0
-        while i < 4096 { blocks.push(empty_block()); i += 1 }
-        return SectionData { y: y, blocks: blocks }
+        while i < 4096 { indices.push(0u32); i += 1 }
+        return SectionData { y: y, pal: pal, indices: indices }
     }
     if data_long.len() == 0 {
-        let only = pal[0].clone()
         let i: u64 = 0
-        while i < 4096 { blocks.push(only.clone()); i += 1 }
-        return SectionData { y: y, blocks: blocks }
+        while i < 4096 { indices.push(0u32); i += 1 }
+        return SectionData { y: y, pal: pal, indices: indices }
     }
     let bits = packed_bits(data_long.clone())
     let spanning = dv < 2529
     let i: u64 = 0
     while i < 4096 {
         let idx = read_packed(data_long.clone(), spanning, bits, i)
-        if idx < pal.len() { blocks.push(pal[idx].clone()) }
-        else { blocks.push(empty_block()) }
+        if idx < pal.len() { indices.push(idx.to_u32()) }
+        else { indices.push(0u32) }
         i += 1
     }
-    SectionData { y: y, blocks: blocks }
+    SectionData { y: y, pal: pal, indices: indices }
 }
 
 fn biome_from_palette(pal: Vec<Tag>) -> str {
@@ -222,49 +257,15 @@ fn level_from_root_opt(root: Compound) -> Option<Compound> {
     level_from_root(root)
 }
 
-fn decode_columns(root: Compound, dv: i32, render_height: i32, cfg: ColorConfig, hm: HeightmapConfig, colors: ColorTable) -> (Vec<PaletteBlock>, Vec<i32>, Vec<u64>) {
-    let data: Compound = if dv >= 2844 { root.clone() } else { level_from_root_opt(root) ?? Compound.new() }
-    let sections: Vec<Tag> = tag_list(data, "sections") ?? tag_list(data, "Sections") ?? []
-    let top: Vec<PaletteBlock> = []
-    let heights: Vec<i32> = []
-    let waters: Vec<u64> = []
-    let i: u64 = 0
-    while i < 256 {
-        top.push(empty_block())
-        heights.push(-100000i32)
-        waters.push(0u64)
-        i += 1
-    }
-    for s in sections {
-        match s.as_compound() {
-            .Some(sec) => {
-                let decoded = decode_section(sec, dv, cfg.states, colors.xaero.states)
-                let base_y = decoded.y * 16
-                let j: u64 = 0
-                while j < 4096 {
-                    let x = j & 15
-                    let z = (j >> 4) & 15
-                    let y = base_y + (j >> 8).to_i32()
-                    let block = decoded.blocks[j].clone()
-                    let name = block.name.clone()
-                    let col = z * 16 + x
-                    let surface = if hm.sets.contains("world_surface") { hm.is_world_surface(name.clone()) } else { !is_transparent(name.clone()) }
-                    if surface && y <= render_height && y > heights[col] {
-                        heights[col] = y
-                        top[col] = block.clone()
-                    }
-                    if is_water(name) { waters[col] += 1 }
-                    j += 1
-                }
-            }
-            .None => {}
-        }
-    }
-    (top, heights, waters)
-}
-
 // ---------------------------------------------------------------------------
 // Region renderer
+
+@derive(Copy, Eq)
+pub enum DimKind {
+    Overworld,
+    Nether,
+    End,
+}
 
 @derive(Copy)
 pub struct RenderSettings {
@@ -272,105 +273,15 @@ pub struct RenderSettings {
     pub shade: bool,
     pub shade_water: bool,
     pub shade_altitude: bool,
+    pub dim: DimKind,
 }
 
 pub fn RenderSettings.default() -> RenderSettings {
-    RenderSettings { render_height: 319, shade: true, shade_water: true, shade_altitude: true }
+    RenderSettings { render_height: 319, shade: true, shade_water: true, shade_altitude: true, dim: DimKind.Overworld }
 }
 
 pub fn render_region(chunk_data: Vec<Option<Chunk>>, colors: ColorTable, settings: RenderSettings) -> Vec<u32> needs { std.sys.Fs } {
-    let pixels: Vec<u32> = Vec.filled<u32>(512u64 * 512u64, BACKGROUND)
-    let heights: Vec<i32> = Vec.filled<i32>(512u64 * 512u64, -100000i32)
-    let version_configs: Vec<ColorConfig> = []
-    let version_index: Map<i32, u64> = Map.new<i32, u64>()
-    let heightmaps: Vec<HeightmapConfig> = []
-    let height_index: Map<i32, u64> = Map.new<i32, u64>()
-    let idx: u64 = 0
-    while idx < 1024 {
-        match chunk_data[idx] {
-            .Some(chunk) => {
-                if chunk.data.len() > 0 {
-                    let root_opt: Option<Compound> = try { Option.Some(read_root(chunk.data.clone())?) } catch { _ => Option.None }
-                    match root_opt {
-                        .Some(root) => {
-                            let dv = data_version(root.clone())
-                            let biome = chunk_biome(root.clone(), dv)
-                            let cfg_i: u64 = match version_index.lookup(dv) {
-                                .Some(i) => i,
-                                .None => {
-                                    version_configs.push(ColorConfig.for_version(dv))
-                                    let i = version_configs.len() - 1u64
-                                    let _ = version_index.insert(dv, i)
-                                    i
-                                }
-                            }
-                            let hm_i: u64 = match height_index.lookup(dv) {
-                                .Some(i) => i,
-                                .None => {
-                                    heightmaps.push(HeightmapConfig.for_version(dv))
-                                    let i = heightmaps.len() - 1u64
-                                    let _ = height_index.insert(dv, i)
-                                    i
-                                }
-                            }
-                            let (top, hts, waters) = decode_columns(root, dv, settings.render_height, version_configs[cfg_i], heightmaps[hm_i], colors)
-                            let rel = Point2i.from_chunk_index(idx.to_i32())
-                            let base_x = rel.x.to_u64() * 16u64
-                            let base_y = rel.z.to_u64() * 16u64
-                            let z: u64 = 0
-                            while z < 16 {
-                                let x: u64 = 0
-                                while x < 16 {
-                                    let col = z * 16 + x
-                                    let block = top[col].clone()
-                                    let name = block.name.clone()
-                                    if name != "" {
-                                        let c = colors.resolve(version_configs[cfg_i], name.clone(), block.state.clone(), block.xstate.clone(), biome.clone())
-                                        let c_final = if settings.shade_water && waters[col] > 0 {
-                                            let depth = waters[col]
-                                            let ratio = if depth > 12 { 0.72f32 } else { 0.35f32 + depth.to_f32() * 0.03f32 }
-                                            blend(c, 0xFF3F76E4, ratio)
-                                        } else { c }
-                                        let px = base_x + x
-                                        let py = base_y + z
-                                        pixels[py * 512u64 + px] = c_final
-                                        heights[py * 512u64 + px] = hts[col]
-                                    }
-                                    x += 1
-                                }
-                                z += 1
-                            }
-                        }
-                        .None => {}
-                    }
-                }
-            }
-            .None => {}
-        }
-        idx += 1
-    }
-    if settings.shade {
-        let z: u64 = 1
-        while z < 512 {
-            let x: u64 = 1
-            while x < 512 {
-                let i = z * 512u64 + x
-                let c = pixels[i]
-                if c != BACKGROUND {
-                    let h = heights[i]
-                    let hn = heights[(z - 1) * 512u64 + x]
-                    let hw = heights[z * 512u64 + (x - 1)]
-                    let delta0 = ((hn + hw) / 2) - h
-                    let delta = if delta0 > 15 { 15i32 } else if delta0 < -15 { -15i32 } else { delta0 }
-                    let amount = delta * 4
-                    pixels[i] = shade_color(c, amount)
-                }
-                x += 1
-            }
-            z += 1
-        }
-    }
-    pixels
+    render_region_xaero(chunk_data, colors, settings)
 }
 
 pub fn render_region_from_bytes(region_bytes: Vec<u8>, colors: ColorTable, settings: RenderSettings) -> Vec<u32> needs { std.sys.Fs } fails { Error } {

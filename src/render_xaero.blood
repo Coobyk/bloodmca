@@ -1,0 +1,335 @@
+namespace bloodmca
+
+fn decode_sections(root: Compound, dv: i32, cfg: ColorConfig, colors: ColorTable, biome: str) -> Vec<SectionData> {
+    let data: Compound = if dv >= 2844 { root.clone() } else { level_from_root(root) ?? Compound.new() }
+    let list: Vec<Tag> = tag_list(data.clone(), "sections") ?? tag_list(data, "Sections") ?? []
+    let out: Vec<SectionData> = []
+    for tag in list {
+        match tag.as_compound() {
+            .Some(sec) => out.push(decode_section(sec, dv, cfg.clone(), colors.xaero.states.clone(), colors.clone(), biome.clone())),
+            .None => {}
+        }
+    }
+    out
+}
+
+fn sort_sections_desc(secs: Vec<SectionData>) -> Vec<SectionData> {
+    let out = secs.clone()
+    let i: u64 = 0
+    while i < out.len() {
+        let best = i
+        let j = i + 1u64
+        while j < out.len() {
+            if out[j].y > out[best].y { best = j }
+            j += 1
+        }
+        if best != i {
+            let a = out[i].clone()
+            out[i] = out[best].clone()
+            out[best] = a
+        }
+        i += 1
+    }
+    out.clone()
+}
+
+struct MergeOverlay {
+    pub active: bool,
+    pub water: bool,
+    pub rgb: u32,
+    pub alpha: u8,
+    pub opacity: u8,
+    pub depth: u64,
+    pub key: str,
+}
+
+fn overlay_empty() -> MergeOverlay {
+    MergeOverlay { active: false, water: false, rgb: 0u32, alpha: 255u8, opacity: 0u8, depth: 0u64, key: "".clone() }
+}
+
+fn render_chunk_xaero(
+    root: Compound, dv: i32, cfg: ColorConfig, colors: ColorTable,
+    settings: RenderSettings, bx: u64, bz: u64, biome: str,
+    mut pixels: Vec<u32>, mut heights: Vec<i32>,
+    mut water_pixels: Vec<u32>, mut water_heights: Vec<i32>,
+) {
+    let secs = sort_sections_desc(decode_sections(root, dv, cfg.clone(), colors.clone(), biome.clone()))
+    let cz: u64 = 0
+    while cz < 16 {
+        let cx: u64 = 0
+        while cx < 16 {
+            let underair = true
+            let top_h = -100000i32
+            let cur = overlay_empty()
+            let sun = 15i32
+            let acc_tr = 1.0f32
+            let ov_r = 0.0f32
+            let ov_g = 0.0f32
+            let ov_b = 0.0f32
+            let done = false
+            let si = 0
+            while si < secs.len() && !done {
+                if secs.get_view(si) is .Some(s) {
+                let cy = 15i32
+                while cy >= 0 {
+                    let y_abs = s.y * 16 + cy
+                    if y_abs > settings.render_height { cy -= 1; continue }
+                    let idx_in = (cy.to_u64() * 256u64) + (cz * 16u64) + cx
+                    let pi = s.indices[idx_in].to_u64()
+                    let b = s.pal[pi]
+                    let xf = b.xflags
+                    if (xf & X_INVIS) != 0 { cy -= 1; continue }
+                    if (xf & X_AIR) != 0 { underair = true; cy -= 1; continue }
+                    let water_ov = (xf & X_WATER) != 0
+                    if water_ov && !settings.shade_water { cy -= 1; continue }
+                    let is_ov = (xf & X_OVERLAY) != 0 && settings.shade && (settings.shade_water || !water_ov)
+                    if is_ov {
+                        if top_h == -100000i32 { top_h = y_abs }
+                        let key = "${b.name}|${b.state}|${b.xstate}"
+                        let same = cur.active && cur.water == water_ov && cur.key == key
+                        if same {
+                            cur.opacity = if cur.opacity + b.xop > 15u8 { 15u8 } else { cur.opacity + b.xop }
+                            cur.depth += 1
+                        } else {
+                            if cur.active {
+                                let tr = if cur.water {
+                                    let e = std.f32.exp(-(cur.depth.to_f32()) / 12.0f32)
+                                    std.num.min(1.0f32, 0.85f32 - 0.33f32 * e)
+                                } else { cur.alpha.to_f32() / 255.0f32 }
+                                let inten = tr * acc_tr
+                                ov_r += ((cur.rgb >> 16) & 0xFF).to_f32() * inten
+                                ov_g += ((cur.rgb >> 8) & 0xFF).to_f32() * inten
+                                ov_b += (cur.rgb & 0xFF).to_f32() * inten
+                                let floor = if cur.water { std.num.min(sun, 5) } else { 0 }
+                                sun = std.num.max(sun - cur.opacity.to_i32(), floor)
+                                acc_tr *= 1.0f32 - tr
+                            }
+                            cur.active = true
+                            cur.water = water_ov
+                            cur.key = key
+                            cur.rgb = b.rgb
+                            cur.alpha = b.xalpha
+                            cur.opacity = b.xop
+                            cur.depth = 1u64
+                        }
+                        cy -= 1
+                        continue
+                    }
+                    if (xf & X_WATERLOGGED) != 0 && settings.shade && settings.shade_water {
+                        if top_h == -100000i32 { top_h = y_abs }
+                        let key = "waterlogged"
+                        let same = cur.active && cur.water && cur.key == key
+                        if same {
+                            cur.opacity = if cur.opacity + 1u8 > 15u8 { 15u8 } else { cur.opacity + 1u8 }
+                            cur.depth += 1
+                        } else {
+                            if cur.active {
+                                let tr = if cur.water {
+                                    let e = std.f32.exp(-(cur.depth.to_f32()) / 12.0f32)
+                                    std.num.min(1.0f32, 0.85f32 - 0.33f32 * e)
+                                } else { cur.alpha.to_f32() / 255.0f32 }
+                                let inten = tr * acc_tr
+                                ov_r += ((cur.rgb >> 16) & 0xFF).to_f32() * inten
+                                ov_g += ((cur.rgb >> 8) & 0xFF).to_f32() * inten
+                                ov_b += (cur.rgb & 0xFF).to_f32() * inten
+                                let floor = if cur.water { std.num.min(sun, 5) } else { 0 }
+                                sun = std.num.max(sun - cur.opacity.to_i32(), floor)
+                                acc_tr *= 1.0f32 - tr
+                            }
+                            cur.active = true
+                            cur.water = true
+                            cur.key = key
+                            cur.rgb = 0x3F76E4u32
+                            cur.alpha = 178u8
+                            cur.opacity = 1u8
+                            cur.depth = 1u64
+                        }
+                    }
+                    let rgb = b.rgb
+                    if cur.active {
+                        let tr = if cur.water {
+                            let e = std.f32.exp(-(cur.depth.to_f32()) / 12.0f32)
+                            std.num.min(1.0f32, 0.85f32 - 0.33f32 * e)
+                        } else { cur.alpha.to_f32() / 255.0f32 }
+                        let inten = tr * acc_tr
+                        ov_r += ((cur.rgb >> 16) & 0xFF).to_f32() * inten
+                        ov_g += ((cur.rgb >> 8) & 0xFF).to_f32() * inten
+                        ov_b += (cur.rgb & 0xFF).to_f32() * inten
+                        let floor = if cur.water { std.num.min(sun, 5) } else { 0 }
+                        sun = std.num.max(sun - cur.opacity.to_i32(), floor)
+                        acc_tr *= 1.0f32 - tr
+                        cur = overlay_empty()
+                    }
+                    let glowing = (xf & X_GLOW) != 0
+                    if glowing {
+                        let sum = (((rgb >> 16) & 0xFF) + ((rgb >> 8) & 0xFF) + (rgb & 0xFF)).to_f32()
+                        let br = std.num.max(407.0f32 / sum, 1.0f32)
+                        let r = (((rgb >> 16) & 0xFF).to_f32() * br).to_u32()
+                        let g = (((rgb >> 8) & 0xFF).to_f32() * br).to_u32()
+                        let bl = ((rgb & 0xFF).to_f32() * br).to_u32()
+                        rgb = (std.num.min(r, 255u32) << 16) | (std.num.min(g, 255u32) << 8) | std.num.min(bl, 255u32)
+                    }
+                    let px = bx + cx
+                    let py = bz + cz
+                    let pi = py * 512u64 + px
+                    pixels[pi] = (if glowing { 0xFEu32 } else { 0xFFu32 }) << 24 | (rgb & 0x00FF_FFFF)
+                    heights[pi] = y_abs - if (xf & X_SHORT) != 0 { 1 } else { 0 }
+                    if top_h == -100000i32 { top_h = y_abs }
+                    if acc_tr < 1.0f32 {
+                        water_pixels[pi] = ((acc_tr * 255.0f32).to_u32() << 24)
+                            | (std.num.min(ov_r.to_u32(), 255u32) << 16)
+                            | (std.num.min(ov_g.to_u32(), 255u32) << 8)
+                            | std.num.min(ov_b.to_u32(), 255u32)
+                        water_heights[pi] = (top_h & 0xFFF) | ((std.num.max(sun, 0) & 0xF) << 12)
+                    }
+                    done = true
+                    break
+                }
+                }
+                si += 1
+            }
+            cx += 1
+        }
+        cz += 1
+    }
+}
+
+fn xaero_shade_region(
+    mut pixels: Vec<u32>, water_pixels: Vec<u32>,
+    heights: Vec<i32>, water_heights: Vec<i32>,
+    settings: RenderSettings,
+) {
+    let shadow = match settings.dim {
+        .Overworld => [0.518f32, 0.678f32, 1.0f32],
+        .Nether => [1.0f32, 0.0f32, 0.0f32],
+        .End => [1.0f32, 1.0f32, 1.0f32],
+    }
+    let dim_h = match settings.dim {
+        .Overworld => 384.0f32,
+        _ => 256.0f32,
+    }
+    let max_direct = 0.666_666_7f32
+    let z: u64 = 0
+    while z < 512 {
+        let x: u64 = 0
+        while x < 512 {
+            let i = z * 512u64 + x
+            let argb = pixels[i]
+            if argb == BACKGROUND || argb == 0 {
+                x += 1
+                continue
+            }
+            let glowing = (argb >> 24) == 0xFEu32
+            let h = heights[i].to_f32()
+            let ov = water_pixels[i]
+            let br = 1.0f32
+            let bg = 1.0f32
+            let bb = 1.0f32
+            let acc_tr = 1.0f32
+            let or_ = 0.0f32
+            let og_ = 0.0f32
+            let ob_ = 0.0f32
+            if ov != 0 {
+                acc_tr = ((ov >> 24) & 0xFF).to_f32() / 255.0f32
+                let sun = (water_heights[i] >> 12) & 0xF
+                let b = if glowing { 1.0f32 } else { (9 + std.num.max(sun, 0)).to_f32() / 24.0f32 }
+                br = b
+                bg = b
+                bb = b
+                or_ = ((ov >> 16) & 0xFF).to_f32()
+                og_ = ((ov >> 8) & 0xFF).to_f32()
+                ob_ = (ov & 0xFF).to_f32()
+            }
+            if settings.shade_altitude && !glowing {
+                let depth_raw = if settings.dim == .Nether { 0.7f32 + 0.3f32 * h / dim_h } else { h / 63.0f32 }
+                let depth = std.num.clamp(depth_raw, 0.9f32, 1.0f32)
+                br *= depth
+                bg *= depth
+                bb *= depth
+            }
+            if settings.shade {
+                let hn_raw = if z == 0 { h } else { heights[(z - 1u64) * 512u64 + x].to_f32() }
+                let hnw_raw = if z == 0 { h } else if x == 0 { h } else { heights[(z - 1u64) * 512u64 + (x - 1u64)].to_f32() }
+                let hn = if hn_raw < -1000.0f32 { h } else { hn_raw }
+                let hnw = if hnw_raw < -1000.0f32 { h } else { hnw_raw }
+                if hn != 0.0f32 && hnw != 0.0f32 {
+                    let vs = h - hn
+                    let ds = h - hnw
+                    let amb_c = if glowing { 0.0f32 } else { 0.2f32 }
+                    let amb_w = if glowing { 1.0f32 } else { 0.5f32 }
+                    let md = if glowing { 0.222_222_24f32 } else { max_direct }
+                    let cross_z = -vs
+                    let cos = if cross_z < 1.0f32 {
+                        if vs == 1.0f32 && ds == 1.0f32 {
+                            1.0f32
+                        } else {
+                            let cross_x = vs - ds
+                            let cast = 1.0f32 - cross_z
+                            let mag = std.f32.sqrt(cross_x * cross_x + 1.0f32 + cross_z * cross_z)
+                            cast / mag / std.f32.sqrt(2.0f32)
+                        }
+                    } else { 0.0f32 }
+                    let direct = if cos == 1.0f32 { md }
+                        else if cos > 0.0f32 { std.f32.ceil(cos * 10.0f32) / 10.0f32 * md * 0.883_88f32 }
+                        else { 0.0f32 }
+                    let white = amb_w + direct
+                    br *= shadow[0] * amb_c + white
+                    bg *= shadow[1] * amb_c + white
+                    bb *= shadow[2] * amb_c + white
+                }
+            }
+            let r = (((argb >> 16) & 0xFF).to_f32() * br * acc_tr + or_).min(255.0f32).to_u32()
+            let g = (((argb >> 8) & 0xFF).to_f32() * bg * acc_tr + og_).min(255.0f32).to_u32()
+            let b = ((argb & 0xFF).to_f32() * bb * acc_tr + ob_).min(255.0f32).to_u32()
+            pixels[i] = 0xFF00_0000 | (r << 16) | (g << 8) | b
+            x += 1
+        }
+        z += 1
+    }
+}
+
+pub fn render_region_xaero(chunk_data: Vec<Option<Chunk>>, colors: ColorTable, settings: RenderSettings) -> Vec<u32> needs { std.sys.Fs } {
+    let pixels: Vec<u32> = Vec.filled<u32>(512u64 * 512u64, BACKGROUND)
+    let heights: Vec<i32> = Vec.filled<i32>(512u64 * 512u64, -100000i32)
+    let water_pixels: Vec<u32> = Vec.filled<u32>(512u64 * 512u64, 0u32)
+    let water_heights: Vec<i32> = Vec.filled<i32>(512u64 * 512u64, 0i32)
+    let cfgs = Map.new<i32, ColorConfig>()
+    let idx: u64 = 0
+    while idx < 1024 {
+        match chunk_data[idx] {
+            .Some(chunk) => {
+                if chunk.data.len() > 0 {
+                    let root_opt: Option<Compound> = try { Option.Some(read_root(chunk.data.clone())?) } catch { _ => Option.None }
+                    match root_opt {
+                        .Some(root) => {
+                            let dv = data_version(root.clone())
+                            let cfg: ColorConfig = match cfgs.lookup(dv) {
+                                .Some(c) => c,
+                                .None => {
+                                    let c = ColorConfig.for_version(dv)
+                                    let _ = cfgs.insert(dv, c.clone())
+                                    c
+                                }
+                            }
+                            let biome = chunk_biome(root.clone(), dv)
+                            let rel = Point2i.from_chunk_index(idx.to_i32())
+                            render_chunk_xaero(
+                                root, dv, cfg, colors.clone(), settings,
+                                rel.x.to_u64() * 16u64, rel.z.to_u64() * 16u64,
+                                biome, mut pixels, mut heights, mut water_pixels, mut water_heights,
+                            )
+                        }
+                        .None => {}
+                    }
+                }
+            }
+            .None => {}
+        }
+        idx += 1
+    }
+    if settings.shade {
+        xaero_shade_region(mut pixels, water_pixels, heights, water_heights, settings)
+    }
+    pixels
+}
+
