@@ -67,7 +67,7 @@ fn palette_entry_block(tag: Tag, props_cfg: ColorConfig, xstates: Map<str, Map<s
     let name = palette_entry_name(tag.clone())
     let state = "".clone()
     let xstate = "".clone()
-    let meta = props_cfg.meta_for(name.clone())
+    let meta = colors.xaero.meta_for(name.clone())
     let props: Option<Compound> = match tag {
         Tag.Compound(c) => match c.get("Properties") {
             .Some(Tag.Compound(p)) => Option.Some(p),
@@ -301,7 +301,7 @@ test "render empty region" {
         let r = Region.empty(Point2i.new(0, 0))
         let img = render_region(r.chunks, ColorTable.fallback(), RenderSettings.default())
         assert img.len() == 512u64 * 512u64
-        assert img[0] == BACKGROUND
+        assert img[0] == 0u32
     }
 }
 

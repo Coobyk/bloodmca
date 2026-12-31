@@ -124,7 +124,8 @@ pub fn load_grid(w: World, lang: Language) -> GridData needs { std.sys.Fs, std.s
             let rel = Point2i.from_chunk_index(i.to_i32())
             let px = rel.x.to_u64() * 16u64 + 8u64
             let py = rel.z.to_u64() * 16u64 + 8u64
-            let c = tile[py * 512u64 + px]
+            let c0 = tile[py * 512u64 + px]
+            let c = if c0 == 0u32 { BACKGROUND } else { c0 }
             let global = rel.add_p(rp.region_to_chunk())
             let _ = colors.insert(global.as_long(), c)
             match reg.chunks[i] {

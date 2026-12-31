@@ -380,6 +380,12 @@ fn parse_xaero_meta(v: std.json.Value) -> XaeroMeta {
                     }
                 }
                 else if k == "water" { m.water = json_bool(val) }
+                else if k == "tint" {
+                    match val {
+                        std.json.Value.Str { value } => { if value == "water" { m.water = true } }
+                        _ => {}
+                    }
+                }
                 else if k == "invis" { m.invis = json_bool(val) }
                 else if k == "short" { m.short = json_bool(val) }
                 else if k == "short_if" { m.short_if = parse_string_map(val) }

@@ -43,7 +43,10 @@ fn gui_viewport(map: Vec<u32>, mw: u64, mh: u64, ox: i64, oy: i64) -> (Vec<u32>,
             let dx = x + ox
             let dy = y + oy
             if dx >= 0 && dy >= 0 && dx < vw.to_i64() && dy < vh.to_i64() {
-                out[dy.to_u64() * vw + dx.to_u64()] = map[y.to_u64() * mw + x.to_u64()]
+                let p = map[y.to_u64() * mw + x.to_u64()]
+                if (p >> 24) != 0 {
+                    out[dy.to_u64() * vw + dx.to_u64()] = p
+                }
             }
             x += 1
         }

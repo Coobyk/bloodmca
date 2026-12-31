@@ -289,7 +289,7 @@ fn xaero_shade_region(
 }
 
 pub fn render_region_xaero(chunk_data: Vec<Option<Chunk>>, colors: ColorTable, settings: RenderSettings) -> Vec<u32> needs { std.sys.Fs } {
-    let pixels: Vec<u32> = Vec.filled<u32>(512u64 * 512u64, BACKGROUND)
+    let pixels: Vec<u32> = Vec.filled<u32>(512u64 * 512u64, 0u32)
     let heights: Vec<i32> = Vec.filled<i32>(512u64 * 512u64, -100000i32)
     let water_pixels: Vec<u32> = Vec.filled<u32>(512u64 * 512u64, 0u32)
     let water_heights: Vec<i32> = Vec.filled<i32>(512u64 * 512u64, 0i32)
@@ -332,4 +332,5 @@ pub fn render_region_xaero(chunk_data: Vec<Option<Chunk>>, colors: ColorTable, s
     }
     pixels
 }
+
 
