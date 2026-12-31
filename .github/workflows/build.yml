@@ -93,3 +93,32 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.bin }}
           if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Prepare release files
+        shell: bash
+        run: |
+          mkdir -p release
+          tag="${GITHUB_REF_NAME}"
+          cp artifacts/bloodmca-linux-x86_64/bloodmca "release/bloodmca-${tag}-linux-x86_64"
+          chmod +x "release/bloodmca-${tag}-linux-x86_64"
+          cp artifacts/bloodmca-windows-x86_64/bloodmca.exe "release/bloodmca-${tag}-windows-x86_64.exe"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --title "$GITHUB_REF_NAME" --generate-notes
