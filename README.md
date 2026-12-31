@@ -2,7 +2,8 @@
 
 A Minecraft region/chunk map editor rewritten in [Blood](https://blood-lang.org). It is a port of
 [mca-selector-rs](https://github.com/Coobyk/mca-selector-rs), which itself follows
-[MCA Selector](https://github.com/Querz/mca-selector).
+[MCA Selector](https://github.com/Querz/mca-selector). The project website is
+[bloodmca.coobyk.com](https://bloodmca.coobyk.com).
 
 ## Features
 
@@ -22,7 +23,7 @@ A Minecraft region/chunk map editor rewritten in [Blood](https://blood-lang.org)
 
 ## Build
 
-Requires Blood 0.0.24 or newer and Clang 16+.
+Requires Blood 0.0.28 or newer and Clang 16+.
 
 ```sh
 blood check
