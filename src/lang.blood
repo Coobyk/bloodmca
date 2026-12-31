@@ -1,5 +1,148 @@
 namespace bloodmca
 
+pub const ENGLISH_LANG: str = "# English (source of truth — fallback for missing keys)
+menu.file=File
+menu.view=View
+menu.selection=Selection
+menu.tools=Tools
+menu.about=About
+
+menu.file.open_world=Open World
+menu.file.open_dimension=Open Dimension
+menu.file.open_recent=Open recent World
+menu.file.settings=Settings
+menu.file.render_settings=Render Settings
+menu.file.quit=Quit
+
+menu.view.reload=Reload
+menu.view.chunk_grid=Chunk Grid
+menu.view.region_grid=Region Grid
+menu.view.coordinates=Coordinates
+menu.view.coord_style=Coordinate Style
+menu.view.coord_dynamic=DYNAMIC
+menu.view.coord_edge=EDGE
+menu.view.coord_grid=GRID
+menu.view.structures=Structures
+menu.view.select_structures=Select Structures
+menu.view.goto=Goto
+menu.view.find_structure=Find structure
+menu.view.reset_zoom=Reset zoom
+menu.view.save_screenshot=Save screenshot
+menu.view.clear_cache=Clear cache
+menu.view.clear_all_cache=Clear all cache
+
+menu.selection.clear=Clear
+menu.selection.invert=Invert
+menu.selection.invert_regions=Invert selected regions
+menu.selection.copy_chunks=Copy chunks
+menu.selection.paste_chunks=Paste chunks
+menu.selection.defragment=Defragment selected regions
+menu.selection.export_chunks=Export selected chunks
+menu.selection.delete_chunks=Delete selected chunks
+menu.selection.import_selection=Import selection from .csv
+menu.selection.export_selection=Export selection as .csv
+menu.selection.export_image=Export as image
+menu.selection.clear_cache=Clear cache
+
+menu.tools.restore_backup=Restore last backup
+menu.tools.import_chunks=Import chunks
+menu.tools.filter_chunks=Filter chunks
+menu.tools.change_fields=Change fields
+menu.tools.relight=Relight chunks
+menu.tools.edit_chunk=Edit chunk
+menu.tools.swap_chunks=Swap chunks
+menu.tools.edit_overlays=Edit overlays
+menu.tools.next_overlay=Next overlay
+menu.tools.next_overlay_type=Next overlay type
+menu.tools.sum_selection=Sum selection
+
+menu.about.about=About mca-selector-rs
+
+dialog.ok=OK
+dialog.cancel=Cancel
+dialog.close=Close
+dialog.save=Save
+dialog.yes=Yes
+dialog.no=No
+dialog.copy=Copy
+dialog.go_to=Go to
+dialog.import=Import
+dialog.add_overlay=Add overlay
+
+dialog.title.settings=Settings
+dialog.title.render_settings=Render settings
+dialog.title.goto=Goto
+dialog.title.find_structure=Find structure
+dialog.title.import_chunks=Import chunks
+dialog.title.filter_chunks=Filter chunks
+dialog.title.change_fields=Change NBT
+dialog.title.error=Error
+dialog.title.about=About mca-selector-rs
+dialog.title.select_dimension=Select dimension
+dialog.title.are_you_sure=Are you sure?
+dialog.title.edit_overlays=Edit overlays
+dialog.title.progress=Working…
+
+status.no_world=no world loaded — File > Open World
+
+settings.language=Language
+# Additional CLI/TUI strings
+cli.help=bloodmca — Minecraft region/chunk map editor\\n\\nUsage:\\n  bloodmca info <world> [--dimension NAME]\\n  bloodmca render <world> <out.png> [--dimension NAME]\\n  bloodmca selection <world> <out.csv> [--dimension NAME]\\n      [--region X,Z]... [--chunk X,Z]... [--selection FILE] [--filter QUERY]\\n  bloodmca filter <world> <query> [--dimension NAME] [--out FILE]\\n  bloodmca export-world <world> <out-dir> <selection.csv> [--dimension NAME]\\n  bloodmca import <src-world> <dst-world> <selection.csv>\\n      [--source-dimension NAME] [--dest-dimension NAME] [--overwrite]\\n  bloodmca delete <world> <selection.csv> --yes [--dimension NAME]\\n  bloodmca set <world> <selection.csv> <nbt.path> <type> <value> [--dimension NAME]\\n  bloodmca overlay <world> <out.png> <type> <min> <max> [--dimension NAME]\\n  bloodmca defrag <world> [--dimension NAME]\\n  bloodmca tui <world> [--dimension NAME]\\n  bloodmca gui <world> [--dimension NAME]\\n  bloodmca languages\\n  bloodmca update-check <release.json>\\n  bloodmca update-install <url> [--target PATH]\\n  bloodmca version\\n
+cli.error=bloodmca
+cli.unknown=unknown command
+cli.needs_world=needs a world directory
+cli.try=Try: bloodmca --help
+cli.world=world
+cli.dimension=dimension
+cli.regions=regions
+cli.chunks=chunks
+cli.changed=changed
+cli.chunk_count=chunk(s)
+cli.imported=imported
+cli.skipped=skipped
+cli.regions_written=wrote
+cli.region_files=region file(s)
+cli.up_to_date=is up to date
+cli.update_available=update available
+cli.update_check_needs=update-check needs a release JSON file
+cli.update_install_needs=update-install needs a download URL
+cli.import_needs=import needs source world, destination world, and selection CSV
+cli.delete_needs=delete needs a selection CSV
+cli.delete_refused=refusing to delete chunks without --yes
+cli.set_needs=set needs a selection CSV, path, type and value
+cli.overlay_needs=overlay needs an output PNG, type, min and max
+cli.render_needs=render needs an output PNG
+cli.filter_needs=filter needs a query
+cli.selection_needs=selection needs an output CSV path
+cli.export_needs=export-world needs an output directory and selection CSV
+cli.release_read_failed=could not read release JSON
+cli.overlay_min_bad=invalid overlay min
+cli.overlay_max_bad=invalid overlay max
+selection.inverted=inverted
+selection.empty=selection is empty
+overlay.off=off
+tui.dim=dim
+tui.selected=selected
+tui.step=step
+tui.overlay=overlay
+tui.cursor=cursor chunk
+tui.block=block
+tui.help=arrows/hjkl move  space select  a all  i invert  c clear  e export  d delete  g grid  o overlay  n nbt  +/- step  ? help  q quit
+tui.footer=? help  q quit  space select  e export  d delete  o overlay  n nbt
+tui.confirm_delete=Delete selected chunks? Press y to confirm, n to cancel
+tui.deleted=deleted selected chunks
+tui.delete_cancelled=delete cancelled
+tui.selected_all=selected everything
+tui.inverted=selection inverted
+tui.cleared=selection cleared
+tui.exported=exported
+nbt.no_chunk=no chunk at this coordinate
+nbt.updated=value updated (press s to save)
+nbt.write_failed=could not write that path
+nbt.invalid=invalid SNBT value
+nbt.saved=saved chunk
+"
+
 pub struct Language {
     pub code: str,
     pub messages: Map<str, str>,
@@ -10,8 +153,12 @@ fn lang_dir() -> str needs { std.sys.Env } {
 }
 
 fn load_lang_file(path: str) -> Map<str, str> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return Map.new<str, str>() }
+    parse_lang_text(text)
+}
+
+fn parse_lang_text(text: str) -> Map<str, str> {
     let out = Map.new<str, str>()
-    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return out }
     for line in text.lines() {
         let trimmed = line.trim()
         if trimmed.len() == 0 || trimmed.starts_with("#") { continue }
@@ -27,7 +174,7 @@ fn load_lang_file(path: str) -> Map<str, str> needs { std.sys.Fs } {
 pub fn Language.load(code: str) -> Language needs { std.sys.Fs, std.sys.Env } {
     let dir = lang_dir()
     let wanted = if code.len() == 0 { "en".clone() } else { code.clone() }
-    let base = load_lang_file(std.path.join(dir.clone(), "en.lang"))
+    let base = parse_lang_text(ENGLISH_LANG)
     if wanted != "en" {
         let over = load_lang_file(std.path.join(dir, "${wanted}.lang"))
         for k in over.keys_view() {
@@ -59,6 +206,13 @@ pub fn available_languages() -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
         }
     }
     out
+}
+
+test "embedded english language" {
+    let m = parse_lang_text(ENGLISH_LANG)
+    assert m.contains("cli.help")
+    assert (m.lookup("menu.file") ?? "") == "File"
+    assert (m.lookup("cli.help") ?? "").contains("Usage:")
 }
 
 test "load english language" {
