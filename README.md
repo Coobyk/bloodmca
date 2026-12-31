@@ -72,6 +72,19 @@ after confirmation, `g` toggles the region grid, `o` cycles live overlays,
 `n` opens the interactive NBT tree editor (`enter` edits, `s` saves), `+`/`-`
 changes movement step, `?` shows help, and `q` quits.
 
+## Website
+
+The red-themed project site lives in `web/` and builds into `dist/`:
+
+```sh
+bash web/build.sh
+python3 -m http.server 8000 --directory dist
+```
+
+Production is [bloodmca.coobyk.com](https://bloodmca.coobyk.com/). Pushes to `main`
+deploy `dist/` with the `Website` workflow when the `CLOUDFLARE_API_TOKEN` repository
+secret is configured.
+
 ## Differences from the original
 
 The original Rust application is a GPUI desktop GUI. This port provides both a native
