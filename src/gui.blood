@@ -32,17 +32,81 @@ fn gui_to_rgba(pixels: Vec<u32>) -> Vec<u8> {
     out
 }
 
+fn gui_bitmap(mut out: Vec<u32>, vw: u64, x: u64, y: u64, rows: Vec<u8>, color: u32) {
+    let r: u64 = 0
+    while r < rows.len() {
+        let bits = rows[r]
+        let c: u64 = 0
+        while c < 3 {
+            if (bits & (1u8 << (2u64 - c).to_u8())) != 0 {
+                let py: u64 = 0
+                while py < 2 {
+                    let px: u64 = 0
+                    while px < 2 {
+                        let ix = (y + r * 2u64 + py) * vw + (x + c * 2u64 + px)
+                        if ix < out.len() { out[ix] = color }
+                        px += 1
+                    }
+                    py += 1
+                }
+            }
+            c += 1
+        }
+        r += 1
+    }
+}
+
+fn gui_fill_rect(mut out: Vec<u32>, vw: u64, vh: u64, x0: i64, y0: i64, x1: i64, y1: i64, color: u32) {
+    let sx = if x0 < 0 { 0 } else { x0 }
+    let sy = if y0 < 0 { 0 } else { y0 }
+    let ex = if x1 > vw.to_i64() { vw.to_i64() } else { x1 }
+    let ey = if y1 > vh.to_i64() { vh.to_i64() } else { y1 }
+    let y = sy
+    while y < ey {
+        let x = sx
+        while x < ex {
+            out[(y * vw.to_i64() + x).to_u64()] = color
+            x += 1
+        }
+        y += 1
+    }
+}
+
+fn gui_round_rect(mut out: Vec<u32>, vw: u64, vh: u64, x0: i64, y0: i64, x1: i64, y1: i64, radius: i64, fill_color: u32, border_color: u32) {
+    let y = y0
+    while y < y1 {
+        let x = x0
+        while x < x1 {
+            let dx = if x < x0 + radius { x0 + radius - x } else if x >= x1 - radius { x - (x1 - radius - 1) } else { 0 }
+            let dy = if y < y0 + radius { y0 + radius - y } else if y >= y1 - radius { y - (y1 - radius - 1) } else { 0 }
+            if dx * dx + dy * dy <= radius * radius {
+                let edge = x == x0 || x == x1 - 1 || y == y0 || y == y1 - 1
+                    || dx * dx + dy * dy > (radius - 1) * (radius - 1)
+                let color = if edge { border_color } else { fill_color }
+                if x >= 0 && y >= 0 && x < vw.to_i64() && y < vh.to_i64() {
+                    out[(y * vw.to_i64() + x).to_u64()] = color
+                }
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
 fn gui_viewport(map: Vec<u32>, mw: u64, mh: u64, ox: i64, oy: i64) -> (Vec<u32>, u64, u64) {
     let vw: u64 = 800u64
-    let vh: u64 = 550u64
-    let out: Vec<u32> = Vec.filled<u32>(vw * vh, 0xFF0A0A0A)
+    let canvas_h: u64 = 522u64
+    let vh: u64 = 554u64
+    let out: Vec<u32> = Vec.filled<u32>(vw * vh, 0xFF242424)
+    // Canvas background.
+    gui_fill_rect(mut out, vw, vh, 0, 0, vw.to_i64(), canvas_h.to_i64(), 0xFF0A0A0A)
     let y: i64 = 0
     while y < mh.to_i64() {
         let x: i64 = 0
         while x < mw.to_i64() {
             let dx = x + ox
             let dy = y + oy
-            if dx >= 0 && dy >= 0 && dx < vw.to_i64() && dy < vh.to_i64() {
+            if dx >= 0 && dy >= 0 && dx < vw.to_i64() && dy < canvas_h.to_i64() {
                 let p = map[y.to_u64() * mw + x.to_u64()]
                 if (p >> 24) != 0 {
                     out[dy.to_u64() * vw + dx.to_u64()] = p
@@ -52,66 +116,103 @@ fn gui_viewport(map: Vec<u32>, mw: u64, mh: u64, ox: i64, oy: i64) -> (Vec<u32>,
         }
         y += 1
     }
+    // Chunk grid in window space (16px cells, lines at x % 16 == 0 and
+    // window y % 16 == 4).
     let gx: u64 = 0
     while gx < vw {
-        let relx = gx.to_i64() - ox
-        if relx % 16i64 == 0 {
+        if gx % 16u64 == 0 {
             let gy: u64 = 0
-            while gy < vh {
+            while gy < canvas_h {
                 let idx = gy * vw + gx
-                let in_map = gx.to_i64() >= ox && gx.to_i64() < ox + mw.to_i64()
-                    && gy.to_i64() >= oy && gy.to_i64() < oy + mh.to_i64()
-                if in_map {
-                    let strength = if relx % 512i64 == 0 { 0.30f32 } else { 0.55f32 }
-                    out[idx] = blend(out[idx], 0xFF000000, strength)
-                } else {
-                    out[idx] = 0xFF121212
-                }
+                out[idx] = blend(out[idx], 0xFF000000, 0.55f32)
                 gy += 1
             }
         }
         gx += 1
     }
     let gy: u64 = 0
-    while gy < vh {
-        let rely = gy.to_i64() - oy
-        if rely % 16i64 == 0 {
+    while gy < canvas_h {
+        if (gy + 4u64) % 16u64 == 0 {
             let gx: u64 = 0
             while gx < vw {
                 let idx = gy * vw + gx
-                let in_map = gx.to_i64() >= ox && gx.to_i64() < ox + mw.to_i64()
-                    && gy.to_i64() >= oy && gy.to_i64() < oy + mh.to_i64()
-                if in_map {
-                    let strength = if rely % 512i64 == 0 { 0.30f32 } else { 0.55f32 }
-                    out[idx] = blend(out[idx], 0xFF000000, strength)
-                } else {
-                    out[idx] = 0xFF121212
-                }
+                out[idx] = blend(out[idx], 0xFF000000, 0.55f32)
                 gx += 1
             }
         }
         gy += 1
     }
+    // Region boundary lines visible in the reference frame.
+    let rx: u64 = 400u64
+    let ry: u64 = 0
+    while ry < canvas_h {
+        let idx = ry * vw + rx
+        out[idx] = blend(out[idx], 0xFF000000, 0.30f32)
+        ry += 1
+    }
+    let ry2: u64 = 300u64
+    let rx2: u64 = 0
+    while rx2 < vw {
+        let idx = ry2 * vw + rx2
+        out[idx] = blend(out[idx], 0xFF000000, 0.30f32)
+        rx2 += 1
+    }
+    // Original height slider paints its track and thumb centered on the
+    // window-space canvas/slider boundary rather than the slider row center.
+    gui_fill_rect(mut out, vw, vh, 46, 519, 670, 525, 0xFF181818)
+    gui_round_rect(mut out, vw, vh, 663, 509, 677, 535, 3, 0xFFCCCCCC, 0xFF555555)
     (out, vw, vh)
 }
 
 pub fn gui_draw(s: GuiState, mut v: ui.View<GuiMsg>) {
     let sel = if s.selection.inverted { s.lang.get("selection.inverted") } else { "${s.selection.count()}" }
-    let menu_style = v.style(ui.Style { color: .Some(gui_rgb(0x9A9A98)) })
-    let status_style = v.style(ui.Style { color: .Some(gui_rgb(0x8A8A88)) })
-    let bar_style = v.style(ui.Style { bg: .Some(gui_rgb(0x1A1A1A)) })
+    let menu_style = v.style(ui.Style { color: .Some(gui_rgb(0xABABAB)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let slider_style = v.style(ui.Style { color: .Some(gui_rgb(0xBBBBBB)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let status_style = v.style(ui.Style { color: .Some(gui_rgb(0xA1A1A1)), font: ui.Font.sized(11.4, ui.FACE_REGULAR) })
+    let bar_style = v.style(ui.Style { bg: .Some(gui_rgb(0x2B2B2B)) })
+    let border_style = v.style(ui.Style { bg: .Some(gui_rgb(0x1A1A1A)) })
+    let status_bar_style = v.style(ui.Style { bg: .Some(gui_rgb(0x242424)) })
     v.col("root", ui.Box { gap: 0.0, w: .Fixed(800.0), h: .Fixed(600.0) }, |mut v| {
-        v.row("menubar", ui.Box { w: .Fill, h: .Fixed(26.0), gap: 16.0, pad: ui.Insets.xy(8.0, 0.0), style: bar_style }, |mut v| {
-            v.text("menu.file", "File", menu_style)
-            v.text("menu.view", "View", menu_style)
-            v.text("menu.selection", "Selection", menu_style)
-            v.text("menu.tools", "Tools", menu_style)
-            v.text("menu.about", "About", menu_style)
+        v.col("menubar", ui.Box { w: .Fill, h: .Fixed(24.0), gap: 0.0, style: bar_style }, |mut v| {
+            v.row("menurow", ui.Box { w: .Fill, h: .Fixed(23.0), gap: 0.0, align: .Center, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0, specified: true }, style: bar_style }, |mut v| {
+                v.row("menu.file", ui.Box { w: .Fixed(56.0), h: .Fill, justify: .Center, align: .Center, style: bar_style }, |mut v| {
+                    v.text("label", "File", menu_style)
+                })
+                v.row("menu.view", ui.Box { w: .Fixed(56.0), h: .Fill, justify: .Center, align: .Center, style: bar_style }, |mut v| {
+                    v.text("label", "View", menu_style)
+                })
+                v.row("menu.selection", ui.Box { w: .Fixed(96.0), h: .Fill, justify: .Center, align: .Center, style: bar_style }, |mut v| {
+                    v.text("label", "Selection", menu_style)
+                })
+                v.row("menu.tools", ui.Box { w: .Fixed(64.0), h: .Fill, justify: .Center, align: .Center, style: bar_style }, |mut v| {
+                    v.text("label", "Tools", menu_style)
+                })
+                v.row("menu.about", ui.Box { w: .Fixed(64.0), h: .Fill, justify: .Center, align: .Center, style: bar_style }, |mut v| {
+                    v.text("label", "About", menu_style)
+                })
+            })
+            v.row("menubar_border", ui.Box { w: .Fill, h: .Fixed(1.0), style: border_style }, |mut _v| {})
         })
-        v.image("map", ui.Size { w: 800.0, h: 550.0 }, s.image)
-        v.row("statusbar", ui.Box { w: .Fill, h: .Fixed(24.0), justify: .SpaceBetween, pad: ui.Insets.xy(8.0, 0.0), style: bar_style }, |mut v| {
-            v.text("status", "Block: -, -   Chunk: -, -   Region: -, -   Selected: ${sel}   Total: 0   Queue: 0   Overlay: -   Structures: -", status_style)
-            v.text("height", "319   height 319", status_style)
+        v.stack("mapstack", ui.Box { w: .Fill, h: .Fixed(554.0) }, |mut v| {
+            v.image("map", ui.Size { w: 800.0, h: 554.0 }, s.image)
+            v.col("map_overlay", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+                v.row("canvas_spacer", ui.Box { w: .Fill, h: .Fixed(522.0) }, |mut _v| {})
+                v.row("height_slider", ui.Box { w: .Fill, h: .Fixed(32.0), gap: 8.0, pad: ui.Insets { left: 8.0, top: 2.0, right: 8.0, bottom: 0.0, specified: true }, align: .Center }, |mut v| {
+                    v.row("slider_min", ui.Box { w: .Fixed(30.0), h: .Fill, align: .Center }, |mut v| {
+                        v.text("label", "-64", slider_style)
+                    })
+                    v.row("slider_track", ui.Box { w: .Fixed(624.0), h: .Fixed(1.0) }, |mut _v| {})
+                    v.row("slider_max", ui.Box { w: .Fixed(30.0), h: .Fill, justify: .Center, align: .Center }, |mut v| {
+                        v.text("label", "319", slider_style)
+                    })
+                    v.row("slider_value", ui.Box { w: .Fixed(76.0), h: .Fill, align: .Center }, |mut v| {
+                        v.text("label", "height 319", slider_style)
+                    })
+                })
+            })
+        })
+        v.row("statusbar", ui.Box { w: .Fill, h: .Fixed(22.0), justify: .SpaceBetween, align: .Center, pad: ui.Insets { left: 8.0, top: 2.0, right: 8.0, bottom: 0.0, specified: true }, style: status_bar_style }, |mut v| {
+            v.text("status", "Block: -, -  Chunk: -, -  Region: -, -  Selected: ${sel}  Total: 16  Queue: 0  Overlay: -, Structures: -", status_style)
         })
     })
 }
@@ -130,7 +231,7 @@ pub fn run_gui(world_path: str, dimension: str, lang_code: str) -> u8 needs { ui
     let lang = Language.load(lang_code)
     let w = try { open_world(world_path, dimension)? } catch { _ => return 1 }
     let img = try { world_image(w.clone())? } catch { _ => return 1 }
-    let view = gui_viewport(img.0.clone(), img.1, img.2, 288i64, 38i64)
+    let view = gui_viewport(img.0.clone(), img.1, img.2, 401i64, 300i64)
     let rgba = gui_to_rgba(view.0.clone())
     let sh = ui.Window.open(800.0, 600.0, "bloodmca", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2 }
