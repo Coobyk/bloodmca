@@ -2,6 +2,13 @@ Package {
     name: "bloodmca"
     version: "0.1.0"
     entry: "bloodmca.main"
+    windows: Windows {
+        icon: "assets/app-icon.ico"
+        product: "bloodmca"
+        description: "Minecraft Anvil world editor"
+        company: "Coobyk"
+        copyright: "MIT licensed"
+    }
     ffi: Ffi {}
     test_caps: [.Env, .Fs]
     deps: [
